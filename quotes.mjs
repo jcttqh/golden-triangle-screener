@@ -1,0 +1,95 @@
+const mainland = /^(00|30|60|68)\d{4}$/
+const isoDay = /^\d{4}-\d{2}-\d{2}$/
+
+async function readJSON(url, signal, label) {
+  const controller = new AbortController()
+  const cancel = () => controller.abort()
+  if (signal?.aborted) throw signal.reason ?? new DOMException('已取消', 'AbortError')
+  signal?.addEventListener('abort', cancel, { once: true })
+  const timeout = setTimeout(cancel, 15000)
+  try {
+    const response = await fetch(url, {
+      signal: controller.signal, credentials: 'omit', referrerPolicy: 'no-referrer',
+    })
+    if (!response.ok) throw new Error(String(response.status))
+    return await response.json()
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason ?? error
+    if (controller.signal.aborted) throw new Error(`${label}请求超时，请稍后重试。`)
+    throw new Error(`${label}暂时无法读取，请稍后重试。`, { cause: error })
+  } finally {
+    clearTimeout(timeout)
+    signal?.removeEventListener('abort', cancel)
+  }
+}
+
+function toYi(raw) {
+  const count = Number(raw)
+  return Number.isSafeInteger(count) && count > 0 ? count / 1e8 : null
+}
+
+// 日线为日期、开、收、高、低、成交量（手）。除权日还会附送分红说明，忽略之。
+export async function fetchStock(code, signal) {
+  code = String(code).trim()
+  if (!mainland.test(code)) throw new Error('请使用沪深 A 股的 6 位代码。')
+  const symbol = (code.startsWith('6') ? 'sh' : 'sz') + code
+  const url = `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${symbol},day,,,280,qfq`
+  const payload = await readJSON(url, signal, `${code} 日线`)
+  const entry = payload?.data?.[symbol]
+  const rows = entry?.qfqday?.length ? entry.qfqday : entry?.day
+  const quote = entry?.qt?.[symbol]
+  if (!Array.isArray(rows) || !rows.length || (quote?.[2] && quote[2] !== code)) {
+    throw new Error(`未找到 ${code} 的日线，请核对股票代码。`)
+  }
+  // 腾讯的科创板成交量以股计，其他板块以手计。
+  const factor = code.startsWith('68') ? 100 : 1
+  const bars = rows.map(row => {
+    if (!Array.isArray(row) || row.length < 6 || !isoDay.test(row[0]) ||
+        row.slice(1, 6).some(x => x == null || !String(x).trim() || !Number.isFinite(Number(x)))) {
+      throw new Error(`${code} 的日线数据不完整。`)
+    }
+    return [row[0], +row[1], +row[2], +row[3], +row[4], +row[5] / factor]
+  }).sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)
+  // qt[72] 为流通股数，qt[73] 为总股数。缺失时不根据四舍五入后的市值倒推。
+  return { code, name: String(quote?.[1] || code).trim(), floatShares: toYi(quote?.[72]), bars }
+}
+
+async function valuation(query, signal) {
+  const params = new URLSearchParams({
+    reportName: 'RPT_VALUEANALYSIS_DET', source: 'WEB', client: 'WEB', pageNumber: 1, ...query,
+  })
+  const url = 'https://datacenter-web.eastmoney.com/api/data/v1/get?' + params
+  const { result } = await readJSON(url, signal, '东方财富股票池')
+  if (!Array.isArray(result?.data) || !result.data.length) {
+    throw new Error('东方财富暂未提供股票池，请稍后重试。')
+  }
+  return result
+}
+
+export async function fetchUniverse(signal) {
+  // 先从几只沪深股票确定最新估值日，避免在周末、节假日猜测交易日期。
+  const latest = await valuation({
+    columns: 'TRADE_DATE', filter: '(SECURITY_CODE in ("000001","600519","600000"))',
+    sortColumns: 'TRADE_DATE', sortTypes: -1, pageSize: 1,
+  }, signal)
+  const date = String(latest.data[0]?.TRADE_DATE).slice(0, 10)
+  if (!isoDay.test(date)) throw new Error('股票池日期无效，请稍后重试。')
+  const { data, count, pages } = await valuation({
+    columns: 'SECURITY_CODE,SECURITY_NAME_ABBR,TRADE_DATE,FREE_SHARES_A',
+    filter: `(TRADE_DATE='${date}')(SECURITY_CODE<"700000")`,
+    sortColumns: 'SECURITY_CODE', sortTypes: 1, pageSize: 7000,
+  }, signal)
+  const stocks = new Map()
+  for (const row of data) {
+    const code = row.SECURITY_CODE
+    const name = row.SECURITY_NAME_ABBR?.trim()
+    if (mainland.test(code) && name && row.TRADE_DATE?.slice(0, 10) === date) {
+      stocks.set(code, { code, name, floatShares: toYi(row.FREE_SHARES_A) })
+    }
+  }
+  const total = Number(count)
+  if (pages > 1 || stocks.size !== total || !total) {
+    throw new Error(`沪深股票池不完整，仅收到 ${stocks.size} / ${count} 只，请稍后重试。`)
+  }
+  return { stocks: [...stocks.values()], date, total }
+}

@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#0c0f15">
+  <meta name="description" content="按均线排列、250 日跌幅、区间位置和成交量筛选沪深 A 股，查看日 K 线并保存自选。">
+  <title>底部金三角选股器</title>
+  <link rel="icon" href="./logo.svg">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body>
+<header>
+  <div class="wrap bar">
+    <h1><img src="./logo.svg" alt="">底部金三角<span>选股器</span></h1>
+    <nav>
+      <button id="mainTab" class="active" aria-pressed="true"><i data-i="grid"></i>条件选股</button>
+      <button id="starTab" aria-pressed="false"><i data-i="star"></i>我的自选<span id="starCount"></span></button>
+    </nav>
+    <div class="headTools">
+      <button id="guideBtn" aria-label="策略说明"><i data-i="book"></i><span>策略说明</span></button>
+      <button id="importBtn" class="outline" aria-label="导入日线"><i data-i="upload"></i><span>导入日线</span></button>
+    </div>
+  </div>
+</header>
+<main class="wrap">
+  <div class="tools">
+    <div class="source">
+      <span class="beacon"></span>
+      <button id="scopeBtn"><span id="scopeName">沪深 A 股</span><i data-i="down"></i></button>
+      <span id="universe"></span>
+      <span class="rule"></span>
+      <button id="dateBtn" aria-label="查看行情数据说明"><span id="date">载入行情中</span></button>
+      <button id="refresh" aria-label="检查收盘数据更新" title="检查收盘数据更新"><i data-i="refresh"></i></button>
+    </div>
+    <button id="filterBtn" class="gold mobile"><i data-i="sliders"></i>筛选条件</button>
+    <div class="searchArea">
+      <label class="search"><i data-i="search"></i><input id="search" placeholder="搜索股票名称或代码" autocomplete="off" spellcheck="false" type="search" aria-label="搜索股票名称或代码"></label>
+      <div id="suggest" hidden></div>
+    </div>
+  </div>
+  <div id="notice" hidden role="status"></div>
+  <div class="grid">
+    <div id="filterArea">
+      <form id="filterForm" class="panel">
+        <div class="heading"><h2><i data-i="sliders"></i>筛选条件</h2>
+          <button type="button" id="reset"><i data-i="reset"></i>恢复默认</button>
+          <button type="button" class="mobile" id="closeFilter" aria-label="关闭条件"><i data-i="close"></i></button>
+        </div>
+        <div id="params"></div>
+        <div id="extras">
+          <label><span>排除 ST 股票</span><input id="excludeST" type="checkbox" role="switch"></label>
+          <div class="capLine"><label for="cap">流通股本 &lt;</label><input id="cap" type="number" value="100" step="any" min="0.01" max="100000" required inputmode="decimal" aria-label="流通股本上限，亿股"><span>亿股</span><input id="useCap" type="checkbox" role="switch" aria-label="启用流通股本限制"></div>
+        </div>
+        <p id="filterError" role="alert" hidden></p>
+        <button type="submit" class="gold" id="apply"><i data-i="scan"></i>开始筛选</button>
+      </form>
+    </div>
+    <section id="detail" class="panel" aria-label="股票详情">
+      <div id="quote"><div class="placeholder">正在读取收盘数据…</div></div>
+      <div class="chartMenu" hidden>
+        <div id="legend"></div>
+        <div id="period">
+          <button data-n="20">20日</button><button data-n="60" class="active">60日</button><button data-n="120">120日</button><button data-n="250">250日</button>
+        </div>
+      </div>
+      <div id="chart"></div>
+      <div id="metrics"></div>
+    </section>
+  </div>
+  <section id="results" class="panel">
+    <div class="resultsHead">
+      <h2 id="resultLabel">筛选结果</h2><span id="count">—</span>
+      <button id="viewAll" aria-pressed="false">全部股票</button>
+      <div class="rTools">
+        <button class="mobile" id="sortBtn" aria-label="调整结果排序"><i data-i="sort"></i>排序</button>
+        <button id="export" disabled><i data-i="export"></i>导出<span> CSV</span></button>
+      </div>
+    </div>
+    <div id="list" role="region" aria-label="股票列表"></div>
+    <div id="paging"></div>
+  </section>
+  <footer><button id="about">行情来源与范围</button><span>仅供策略研究，筛选结果不构成投资建议。</span><a href="https://github.com/jcttqh/golden-triangle-screener" target="_blank" rel="noopener">GitHub <i data-i="upRight"></i></a></footer>
+</main>
+<dialog id="drawer" aria-labelledby="drawerTitle">
+  <div class="heading"><h2 id="drawerTitle">筛选条件</h2></div>
+  <div id="formSlot"></div>
+</dialog>
+<dialog id="modal" aria-labelledby="modalTitle">
+  <div class="heading"><h2 id="modalTitle"></h2><button id="closeModal" aria-label="关闭"><i data-i="close"></i></button></div>
+  <div id="modalBody"></div>
+</dialog>
+<div id="toast" role="status" hidden></div>
+<noscript>请在浏览器中启用 JavaScript 后使用选股器。</noscript>
+</body>
+</html>

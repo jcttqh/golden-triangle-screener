@@ -1,0 +1,466 @@
+import { analyze, check, defaults, formula } from './engine.mjs'
+import { fetchStock } from './quotes.mjs'
+import { parseTable, toCSV } from './table.mjs'
+import { drawChart } from './chart.mjs'
+import { icon } from './icons.mjs'
+
+const $ = id => document.getElementById(id)
+const all = selector => [...document.querySelectorAll(selector)]
+const esc = val => String(val ?? '').replace(/[&<>"']/g, v => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[v]))
+const num = (v, digits = 2) => Number.isFinite(v) ? v.toFixed(digits) : '—'
+const percent = n => (n > 0 ? '+' : '') + num(n) + '%'
+const color = n => n > 0 ? 'up' : n < 0 ? 'down' : 'flat'
+const storageKey = 'golden-triangle-v1:'
+const read = (k, def) => { try {return JSON.parse(localStorage.getItem(storageKey+k)) ?? def} catch { return def } }
+function save(k, value) {
+  try {localStorage.setItem(storageKey+k, JSON.stringify(value))} catch {toast('浏览器未允许保存，设置仅本次有效')}
+}
+const mobile = matchMedia('(max-width: 800px)')
+const params = [
+  ['days','多头排列','MA5 > MA10 > MA20','≤','天',1,60,1],
+  ['drop','距高点跌幅','近 250 日最高价','≥','%',0,100,5],
+  ['position','区间位置','近 250 日高低区间','<','%',1,100,5],
+  ['volume','放量倍数','近 3 日内超过 5 日均量','>','倍',0.1,5,0.1],
+]
+const columns = [['code','股票'],['close','收盘价'],['change','涨跌幅'],['spark','20 日走势'],['streak','多头天数'],['drop','距高点跌幅'],['position','区间位置'],['volume','放量倍数']]
+const scopes = {
+  all:['沪深 A 股',/./], sh:['沪市主板',/^60/],sz:['深市主板',/^00/],
+  gem:['创业板',/^30/],star:['科创板',/^68/],
+}
+const stars = new Set(read('stars', []))
+let settings = {...defaults, ...read('settings', {})}
+let snapshot, dataset, selected, period=60, scope='all', view='matches', page=1
+let filtered=[], candidates=[], sortBy='streak', direction=1
+let chartCleanup, chartRequest, toastTimer, liveRequest, activeBars, detailSource=''
+const cache = new Map()
+const pageSize=20
+all('[data-i]').forEach(el => el.outerHTML = icon(el.dataset.i))
+$('params').innerHTML = params.map(([key,title,desc,op,unit,min,max]) => `
+  <div class="param">
+    <label for="${key}">${title}<small>${desc}</small></label>
+    <span class="op">${esc(op)}</span>
+    <div class="stepper"><button type="button" aria-label="减少${title}" data-id="${key}" data-step="-1">${icon('minus')}</button>
+    <span><input id="${key}" aria-label="${title}，${unit}" inputmode="${key==='days'?'numeric':'decimal'}" type="number" required min="${min}" max="${max}" step="${key==='days'?'1':'any'}">${unit}</span>
+    <button type="button" aria-label="增加${title}" data-id="${key}" data-step="1">${icon('plus')}</button></div>
+  </div>`).join('')
+function toast(text) {
+  clearTimeout(toastTimer)
+  $('toast').hidden = false
+  $('toast').textContent = text
+  toastTimer=setTimeout(()=> $('toast').hidden=true, 2800)
+}
+function modal(title,html) {
+  $('modalTitle').textContent=title
+  $('modalBody').innerHTML=html
+  $('modal').showModal()
+  $('modal').scrollTop=0
+}
+$('closeModal').onclick=()=>$('modal').close()
+for (const dlg of all('dialog')) dlg.onclick = e => {
+  const {left,right,top,bottom}=dlg.getBoundingClientRect()
+  if(e.target===dlg && (e.clientX<left || e.clientX>right || e.clientY<top || e.clientY>bottom))dlg.close()
+}
+
+function formError(msg) {
+  $('filterError').textContent=msg
+  $('filterError').hidden=false
+}
+function populate(s) {
+  $('filterError').hidden=true
+  for(const [key] of params) $(key).value=s[key]
+  $('excludeST').checked=s.excludeST
+  $('useCap').checked=s.cap!=null
+  $('cap').value=s.cap??100
+  $('cap').disabled=s.cap==null
+}
+function formValues() {
+  return {...Object.fromEntries(params.map(([k])=>[k, +$(k).value])),
+    excludeST:$('excludeST').checked,cap:$('useCap').checked?+$('cap').value:null}
+}
+populate(settings)
+$('useCap').onchange=()=> $('cap').disabled=!$('useCap').checked
+$('reset').onclick=()=>populate(defaults)
+all('[data-step]').forEach(btn=> btn.onclick=()=>{
+  const input=$(btn.dataset.id),step=params.find(([k])=>k===input.id).at(-1)
+  input.value=Math.min(+input.max,Math.max(+input.min,+((+input.value||0)+step*btn.dataset.step).toFixed(3)))
+})
+$('filterBtn').onclick=()=>{
+  $('formSlot').append($('filterForm'))
+  $('drawer').showModal()
+}
+$('closeFilter').onclick=()=>$('drawer').close()
+$('drawer').onclose=()=>{
+  $('filterArea').append($('filterForm'))
+  populate(settings)
+}
+mobile.onchange=()=>{ if($('drawer').open)$('drawer').close() }
+$('filterForm').onsubmit=e=>{
+  e.preventDefault()
+  if(!dataset) return formError('请先载入或导入日线')
+  if($('useCap').checked && !dataset.items.some(x=>x.floatShares>0))return toast('此数据集没有流通股本，请关闭此限制或重新导入')
+  settings=formValues()
+  save('settings',settings)
+  $('drawer').close()
+  switchView('matches', true)
+  toast('已筛选 '+pool().length.toLocaleString()+' 只，符合条件 '+filtered.length+' 只')
+}
+
+const pool = () => dataset?.items.filter(s=> scopes[scope][1].test(s.code)) || []
+function updateSource() {
+  const n=pool().length
+  $('scopeName').textContent=dataset?.local && scope==='all'?'导入数据':scopes[scope][0]
+  $('date').textContent=dataset?.date ? dataset.date+(dataset.local?' 导入':' 收盘'):'暂缺行情'
+  $('universe').textContent=n.toLocaleString()+' 只'
+  $('starCount').textContent=stars.size||''
+  $('starCount').hidden=!stars.size
+  $('notice').hidden=!dataset?.local
+  if(!dataset?.local && settings.cap!=null && !dataset?.items.some(s=>s.floatShares>0)) {
+    $('notice').hidden=false
+    $('notice').textContent='本期缺少流通股本，已保留你的股本限制。可关闭该条件或导入日线。'
+  }
+  if(dataset?.local)$('notice').innerHTML='本机导入 · '+dataset.items.length+' 只有效，跳过 '+dataset.skipped+' 只 <button id="backData">返回市场快照</button>'
+  if($('backData'))$('backData').onclick=restore
+}
+function switchView(next,resetDetail=false) {
+  view=next; page=1
+  updateSource()
+  $('mainTab').classList.toggle('active',view!=='stars')
+  $('starTab').classList.toggle('active',view==='stars')
+  $('mainTab').setAttribute('aria-pressed',view!=='stars')
+  $('starTab').setAttribute('aria-pressed',view==='stars')
+  $('resultLabel').textContent=view==='stars'?'我的自选':view==='all'?'全部股票':'筛选结果'
+  $('viewAll').textContent=view==='matches'?'全部股票':'返回筛选'
+  $('viewAll').setAttribute('aria-pressed',view==='all')
+  const current=pool()
+  candidates=current.filter(s=>check(s,settings).pass)
+  filtered=view==='matches'?[...candidates]:view==='all'?current:dataset?.items.filter(s=>stars.has(s.code))||[]
+  sortList()
+  renderList()
+  if(resetDetail && filtered.length) selectStock(filtered[0])
+  else if(resetDetail && !filtered.length) clearDetail()
+  else if(selected)quoteInfo()
+}
+$('mainTab').onclick=()=>switchView('matches',true)
+$('starTab').onclick=()=>switchView('stars',true)
+$('viewAll').onclick=()=>switchView(view==='matches'?'all':'matches',true)
+function sortList() {
+  const key=sortBy
+  filtered.sort((a,b)=>{
+    if(key==='code')return direction*a.code.localeCompare(b.code)
+    return direction*(a[key]-b[key]) || Number(a.isST)-Number(b.isST) || Number(!!a.gap)-Number(!!b.gap) || a.code.localeCompare(b.code)
+  })
+}
+function sort(key,dir) {
+  direction=dir || (sortBy===key ? -direction : ['streak','code','position'].includes(key)?1:-1)
+  sortBy=key;page=1;sortList();renderList()
+}
+$('sortBtn').onclick=()=>{
+  modal('结果排序', columns.filter(([k])=>k!=='spark').map(([k,t])=>`<div class="sortLine"><b>${t}</b>${[1,-1].map(d=>`<button class="${sortBy===k&&direction===d?'selected':''}" data-sort="${k}" data-dir="${d}">${d===1?'升序':'降序'}</button>`).join('')}</div>`).join(''))
+  all('[data-sort]').forEach(b=>b.onclick=()=>{sort(b.dataset.sort,+b.dataset.dir);$('modal').close()})
+}
+function favorite(s) {
+  const active=stars.has(s.code)
+  return `<button class="favorite ${active?'on':''}" data-fav="${s.code}" aria-label="${active?'移出自选':'加入自选'} ${esc(s.name||s.code)}" aria-pressed="${active}">${icon('star')}</button>`
+}
+function toggleFavorite(code) {
+  if(stars.has(code))stars.delete(code)
+  else stars.add(code)
+  save('stars',[...stars])
+  toast(stars.has(code)?'已加入本机自选':'已移出自选')
+  if(view==='stars' && !stars.has(code))switchView('stars',selected?.code===code)
+  else { updateSource(); renderList(); if(selected)quoteInfo() }
+}
+function spark(s) {
+  const a=s.spark
+  const low=Math.min(...a),diff=Math.max(...a)-low
+  const points=a.map((v,i)=>(i*96/(a.length-1)).toFixed(1)+','+(diff?27-24*(v-low)/diff:15).toFixed(1)).join(' ')
+  return `<svg class="spark ${color(a.at(-1)-a[0])}" viewBox="0 0 96 30" aria-hidden="true"><polyline points="${points}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/></svg>`
+}
+function ticker(s) {
+  return `<span class="ticker"><strong>${esc(s.name||s.code)}</strong><small>${s.code.startsWith('6')?'沪':'深'} ${s.code}${s.gap?'<em title="历史价格跳变，请复核">!</em>':''}</small></span>`
+}
+function renderList() {
+  $('count').textContent=filtered.length.toLocaleString()+' 只'
+  $('export').disabled=!filtered.length
+  const rows=filtered.slice((page-1)*pageSize,page*pageSize)
+  const pages=Math.ceil(filtered.length/pageSize)
+  $('paging').innerHTML = pages>1 ? `<button aria-label="上一页" id="prev" ${page===1?'disabled':''}>${icon('back')}</button><span>${page} / ${pages}</span><button aria-label="下一页" id="next" ${page===pages?'disabled':''}>${icon('arrow')}</button>`:''
+  if(pages>1) {
+    const move=d=>{page+=d;renderList();$('results').scrollIntoView({block:'start'})}
+    $('prev').onclick=()=>move(-1);$('next').onclick=()=>move(1)
+  }
+  if(!rows.length){
+    $('list').innerHTML=`<div class="empty">${view==='stars'?'点击股票旁的星标加入自选，自选保存在本机浏览器。':'可调整筛选条件，或切换至全部股票逐一检查。'}</div>`
+    return
+  }
+  const headers = columns.map(([key,title])=>`<div class="${key}">${key==='spark'?title:`<button data-key="${key}" class="${key===sortBy?'sorted':''}">${title}${key===sortBy?(direction===1?' ↑':' ↓'):icon('chevrons')}</button>`}</div>`).join('')
+  $('list').innerHTML=`<div class="line titles"><div></div>${headers}<div></div></div>`+rows.map(s=>`
+    <div class="line row ${selected?.code===s.code?'chosen':''}" data-code="${s.code}">
+      ${favorite(s)}<button class="name" aria-label="查看 ${esc(s.name)} ${s.code} 日线">${ticker(s)}</button>
+      <div class="close">${num(s.close)}</div><div class="change ${color(s.change)}">${percent(s.change)}</div>
+      <div class="spark">${spark(s)}</div><div class="streak">${s.streak+' 天'}</div>
+      <div class="drop">${num(s.drop)}%</div><div class="position">${num(s.position)}%</div>
+      <div class="volume">${num(s.volume)}×</div><div class="arrow">${icon('arrow')}</div>
+    </div>`).join('')
+}
+$('list').onclick=e=>{
+  const btn=e.target.closest('button')
+  if(btn?.dataset.fav)return toggleFavorite(btn.dataset.fav)
+  if(btn?.dataset.key)return sort(btn.dataset.key)
+  const row=e.target.closest('[data-code]')
+  if(row)selectStock(filtered.find(s=>s.code===row.dataset.code),true)
+}
+
+function clearDetail() {
+  selected=null; activeBars=null;chartRequest?.abort();chartCleanup?.()
+  $('chart').innerHTML='';$('metrics').innerHTML=''
+  document.querySelector('.chartMenu').hidden=true
+  $('quote').innerHTML=`<div class="placeholder">${icon(view==='stars'?'star':'scan')}<b>${view==='stars'?'当前股票池暂无自选':'当前条件下没有匹配的股票'}</b><button class="outline" id="browse">浏览全部股票</button></div>`
+  $('browse').onclick=()=>switchView('all',true)
+}
+function values(s){
+  return [s.streak?'连续 '+s.streak+' 天':'未形成',num(s.drop)+'%',num(s.position)+'%',num(s.volume)+'×']
+}
+function sourceWarning(s) {
+  if (detailSource) return detailSource + ' · 返回快照'
+  if (s.gap) return '历史价格有异常跳变，点此复核'
+  return ''
+}
+function quoteInfo() {
+  const s=selected
+  const flags=check(s,settings)
+  const hint = sourceWarning(s)
+  $('quote').innerHTML=`<div class="quoteTop">
+    <div class="stockName"><h2>${esc(s.name||s.code)}</h2><span class="tickerCode">${s.code}</span>${favorite(s)}</div>
+    <div class="price ${color(s.change)}">${num(s.close)} <span>${percent(s.change)}</span></div>
+    <span class="status ${flags.pass?'passed':''}">${icon(flags.pass?'check':'minus')}${flags.pass?'符合条件':'未通过'}</span>
+    </div>${hint?'<button class="sourceHint" id="review">'+esc(hint)+'</button>':''}`
+  $('legend').innerHTML=[5,10,20].map(n=>`<span>MA${n} <b>${num(s['ma'+n])}</b></span>`).join('')
+  $('metrics').innerHTML=['trend','drop','position','volume'].map((k,i)=>`<button data-why="${i}" class="${flags[k]?'ok':'miss'}"><span><i>${icon(flags[k]?'check':'close')}</i>${params[i][1]}</span><b>${values(s)[i]}</b></button>`).join('')
+}
+$('quote').onclick=e=>{
+  if(e.target.closest('[data-fav]'))toggleFavorite(selected.code)
+  if(e.target.id==='review'){
+    if(!detailSource)return reason()
+    const prior=dataset?.items.find(s=>s.code===selected.code)
+    if(prior)selectStock(prior)
+    else switchView(view,true)
+  }
+}
+function plot() {
+  chartCleanup?.()
+  if(activeBars)chartCleanup=drawChart($('chart'),activeBars,period)
+  all('[data-n]').forEach(b=>{b.classList.toggle('active',+b.dataset.n===period);b.setAttribute('aria-pressed',+b.dataset.n===period)})
+}
+$('period').onclick=e=>{
+  const n=+e.target.dataset.n
+  if(n){period=n;plot()}
+}
+async function selectStock(s,scroll=false,source='') {
+  if(!s)return
+  chartRequest?.abort()
+  const ctrl=chartRequest=new AbortController()
+  selected=s; detailSource=source;activeBars=null
+  all('.row').forEach(r=>r.classList.toggle('chosen',r.dataset.code===s.code))
+  document.querySelector('.chartMenu').hidden=false
+  quoteInfo()
+  if(scroll && ($('detail').getBoundingClientRect().top<0 || mobile.matches))$('detail').scrollIntoView({behavior:'smooth',block:'start'})
+  chartCleanup?.()
+  $('chart').innerHTML='<div class="placeholder">读取日线中…</div>'
+  try {
+    let bars=s.bars || cache.get(s.date+s.code)
+    if(!bars){
+      const res=await fetch('./data/k/'+s.code+'.json?v='+s.date,{signal:ctrl.signal})
+      if(!res.ok)throw new Error()
+      bars=await res.json()
+      if(bars.at(-1)?.[0]!==s.date || bars.at(-1)?.[2]!==s.close)throw new Error()
+      if(cache.size>=50)cache.delete(cache.keys().next().value)
+      cache.set(s.date+s.code,bars)
+    }
+    if(ctrl.signal.aborted)return
+    activeBars=bars;plot()
+  } catch {
+    if(ctrl.signal.aborted)return
+    $('chart').innerHTML='<div class="placeholder">日线读取失败，请重试或检查数据更新。<button id="retry" class="outline">重试</button></div>'
+    $('retry').onclick=()=>selectStock(s,false,source)
+  }
+}
+
+$('metrics').onclick=e=>{if(e.target.closest('button'))reason()}
+function reason() {
+  const s=selected, flags=check(s,settings)
+  const checks=[
+    ['多头排列','1 至 '+settings.days+' 天',flags.trend,'MA5 '+num(s.ma5,3)+'，MA10 '+num(s.ma10,3)+'，MA20 '+num(s.ma20,3)+'。连续成立首日记为 1 天，中断后重新计算。'],
+    ['距高点跌幅','≥ '+settings.drop+'%',flags.drop,'250 日最高价 '+num(s.high,3)+'，收盘价 '+num(s.close,3)+'。跌幅为高点与收盘价之差除以高点。'],
+    ['区间位置','< '+settings.position+'%',flags.position,'250 日最低价 '+num(s.low,3)+'，最高价 '+num(s.high,3)+'。以收盘价减去最低价，再除以高低价之差加 0.0001 的结果。'],
+    ['放量倍数','> '+settings.volume+' 倍',flags.volume,s.volumeDate?'近三日中，成交量高于前一日且与 5 日均量之比最大的一天为 '+s.volumeDate+'，比值 '+num(s.volume,4)+'。':'近三日均未出现成交量高于前一日的情况。'],
+  ]
+  if(settings.cap!=null) checks.push(['流通股本','< '+settings.cap+' 亿股',flags.cap,s.floatShares?num(s.floatShares,4)+' 亿股':'缺少股本数据，未入选。'])
+  if(settings.excludeST) checks.push(['排除 ST','',flags.st,s.isST?'名称含风险警示前缀。':'未检测到风险警示前缀。'])
+  modal('条件核对 · '+(s.name || s.code),`<p>${s.date} 收盘 · ${detailSource || (dataset.local?'本机导入':'QlibData')}</p>`+
+    checks.map(([title,target,ok,desc],i)=>`<div class="explain"><h3><i class="${ok?'down':'up'}">${icon(ok?'check':'close')}</i>${title} ${esc(target)}<b>${values(s)[i]||''}</b></h3><p>${desc}</p></div>`).join('')+
+    (!dataset.local && !detailSource ? '<button id="verify" class="full outline">用腾讯日线复核此股</button>':'')+
+    '<p>条件按原始精度比较，界面显示值经过四舍五入。历史跳变可能来自除权或行情异常，需结合其他来源核实。</p>')
+  if($('verify'))$('verify').onclick=()=>verify(s.code)
+}
+
+$('scopeBtn').onclick=()=>{
+  modal('选股范围',Object.entries(scopes).map(([k,[title,re]])=>`<button class="choice ${k===scope?'selected':''}" data-scope="${k}">${title} <small>${(dataset?.items||[]).filter(s=>re.test(s.code)).length.toLocaleString()} 只</small>${scope===k?icon('check'):''}</button>`).join('')+
+    '<p>股票范围按代码分组。切换范围后，按当前条件重新筛选。</p>')
+  all('[data-scope]').forEach(b=>b.onclick=()=>{scope=b.dataset.scope;$('modal').close();switchView('matches',true)})
+}
+$('about').onclick=$('dateBtn').onclick=()=>{
+  const d=dataset
+  modal('行情来源与范围',`<h3>${esc(d?.date || '')} · ${d?.local?'本机导入':'沪深 A 股'}</h3>
+   <p>共 ${d?.total||0} 只，纳入 ${d?.items.length||0} 只，跳过 ${d?.skipped||0} 只。仅使用有当日数据且至少有 250 根有效日线的股票。</p>
+   ${d?.excluded?`<p>缺少当日日线 ${d.excluded.outdated} 只，历史不足 ${d.excluded.short} 只，数据异常 ${d.excluded.invalid} 只。</p>`:''}
+   <h3>收盘快照</h3><p>沪深日线来自 <a href="https://github.com/MarkWang2021/QlibData" target="_blank" rel="noopener">QlibData</a>。名称和流通股本优先采用同日东方财富估值表，缺失时使用数据集的股票名单，股本留空。系统计划每周一至周五北京时间 21:36 检查更新，发布时间受数据源和 GitHub 构建影响。以页面日期为准。</p>
+   <h3>单股复核</h3><p>点击图表下的指标查看明细，可按代码请求腾讯前复权日线。不同来源的除权处理、交易日和量值精度可能不同。列表中的提示符表示历史涨跌异常，点击指标复核。盘中查询可能包含未收盘日线。</p>
+   <p>自选和参数仅保存在当前浏览器。导入的日线只在本机内存处理。主动复核时会将六位代码发送给腾讯行情。</p>`)
+}
+$('guideBtn').onclick=()=>{
+  modal('策略说明',`<p>依据三胎老爸的<a href="https://mp.weixin.qq.com/s/voCJXFwpmOB6bBpjqX2GvA" target="_blank" rel="noopener">《底部金三角选股器（实战版）》</a>。以下四条须同时满足，数值为当前已应用的条件。</p>
+  <h3>01　多头排列 ≤ ${settings.days} 天</h3><p>收盘价的 5 日均线高于 10 日均线，且 10 日均线高于 20 日均线。首日记为第 1 天，只看当日新形成请设为 1 天。</p>
+  <h3>02　距高点跌幅 ≥ ${settings.drop}%</h3><p>以近 250 个交易日的最高价为基准，比较收盘价从该高点回落的幅度。</p>
+  <h3>03　区间位置 &lt; ${settings.position}%</h3><p>（收盘价 − 250 日最低价）÷（250 日最高价 − 250 日最低价 + 0.0001）× 100%。</p>
+  <h3>04　放量倍数 &gt; ${settings.volume} 倍</h3><p>近 3 个交易日内，至少有一天成交量高于前一日，同时超过当日 5 日均量的 ${settings.volume} 倍。均量包含当天。</p>
+  <h3>当前通达信公式</h3><pre id="formula">${esc(formula(settings))}</pre><button id="copy" class="gold full">${icon('copy')}复制公式</button>
+  <p>网页会跳过不足 250 根日线的股票。可选条件包括排除 ST 和限制流通股本。公式用于筛选候选股票，未评估公司基本面和交易风险。</p>`)
+  $('copy').onclick=async()=>{
+    try{await navigator.clipboard.writeText(formula(settings));$('copy').textContent='已复制'}
+    catch{getSelection().selectAllChildren($('formula'));$('copy').textContent='已选中，请长按公式复制'}
+  }
+}
+
+function fromBars(stock) {
+  const stats=analyze(stock)
+  return {...stats, bars:stock.bars, spark:stock.bars.slice(-20).map(b=>b[2])}
+}
+async function verify(code) {
+  liveRequest?.abort()
+  const controller=liveRequest=new AbortController()
+  modal('腾讯日线复核','<p>正在查询 '+code+' …</p>')
+  try{
+    const result=fromBars(await fetchStock(code,controller.signal))
+    if(controller.signal.aborted || !$('modal').open)return
+    const base=snapshot?.items.find(s=>s.code===code)
+    const comparison=[base,result].map(s=>s?values(s):['—','—','—','—'])
+    const passed=check(result,settings).pass
+    modal((result.name||code)+' · 单股复核',`
+      <p>腾讯前复权日线截至 ${result.date}，${passed?'满足':'未满足'}当前筛选条件。盘中数据可能变化。</p>
+      <div class="compare"><b>数据源</b><b>市场快照</b><b>腾讯行情</b>
+      <span>交易日</span><span>${base?.date||'—'}</span><span>${result.date}</span>
+      ${params.map((p,i)=>'<span>'+p[1]+'</span><span>'+comparison[0][i]+'</span><span>'+comparison[1][i]+'</span>').join('')}</div>
+      <p>复核仅用于对照，筛选列表保留原数据。</p>
+      <button id="showLive" class="gold full">查看腾讯 K 线</button>`)
+    $('showLive').onclick=()=>{$('modal').close();selectStock(result,true,'腾讯复核 · '+result.date+' · 仅对照')}
+  }catch(err){
+    if(!controller.signal.aborted){
+      modal('单股复核',`<p>${esc(err.message)}</p><p>可导入本机日线复核，市场快照仍可使用。</p><button class="full outline" id="retryVerify">重新查询</button>`)
+      $('retryVerify').onclick=()=>verify(code)
+    }
+  }
+}
+$('modal').addEventListener('close',()=>liveRequest?.abort())
+function hideSearch(){
+  $('suggest').hidden=true
+  $('search').value=''
+}
+function suggest(){
+  const q=$('search').value.trim().toUpperCase()
+  $('suggest').hidden=!q
+  if(!q)return
+  const matches=dataset?.items.filter(s=>s.code.includes(q)||s.name?.normalize('NFKC').toUpperCase().replace(/\s/g,'').includes(q.replace(/\s/g,''))).slice(0,7)||[]
+  $('suggest').innerHTML=matches.map(s=>`<button data-hit="${s.code}">${ticker(s)}<span class="${color(s.change)}">${num(s.close)}</span> ${icon('arrow')}</button>`).join('')+
+    (/^(00|30|60|68)\d{4}$/.test(q)?`<button data-live="${q}">腾讯日线复核 ${q}${icon('upRight')}</button>`:'')
+  if(!$('suggest').children.length)$('suggest').innerHTML='<p>未找到匹配股票，可输入沪深六位代码复核。</p>'
+}
+$('suggest').onclick=e=>{
+  const b=e.target.closest('button')
+  if(!b)return
+  hideSearch()
+  if(b.dataset.live)verify(b.dataset.live)
+  else selectStock(dataset.items.find(s=>s.code===b.dataset.hit),true)
+}
+$('search').oninput=suggest
+$('search').onfocus=suggest
+$('search').onkeydown=e=>{
+  if(e.key==='Enter'){$('suggest').querySelector('button')?.click();$('search').blur()}
+  if(e.key==='Escape')hideSearch()
+}
+document.addEventListener('click',e=>{ if(!e.target.closest('.searchArea'))$('suggest').hidden=true })
+function download(name,text){
+  const url=URL.createObjectURL(new Blob([text],{type:'text/csv;charset=utf-8;'}))
+  const a=document.createElement('a');a.href=url;a.download=name;a.click()
+  setTimeout(()=>URL.revokeObjectURL(url),30000)
+}
+$('export').onclick=()=>{
+  const fields=[['date','日期'],['close','收盘'],['change','涨跌幅','%'],['streak','多头天数'],['drop','距高点跌幅','%'],['position','区间位置','%'],['volume','放量倍数'],['volumeDate','放量日期'],['floatShares','流通股本','亿股'],['match','符合条件'],['warning','历史跳变']].map(([key,label,unit])=>({key,label,unit}))
+  const records=filtered.map(s=>({code:s.code,name:s.name,values:{...s,match:check(s,settings).pass?'是':'否',warning:s.gap?'请复核':''}}))
+  download($('resultLabel').textContent+'-'+dataset.date+'.csv',toCSV(fields,records))
+}
+$('importBtn').onclick=()=>{
+  modal('导入日线',`<p>每只股票至少 250 个交易日，每行一根日线，推荐使用前复权数据。可导入多只，统一使用表内最新交易日筛选。</p>
+  <p>必填列为代码、日期、收盘、最高、最低和成交量。开盘缺失时用收盘代替。排除 ST 需提供名称，限制股本需提供流通股本。</p>
+  <button id="sample" class="link">${icon('export')}下载 CSV 模板</button>
+  <label class="file">${icon('upload')}<span id="fileName">选择 CSV / TSV 文件</span><input type="file" accept=".csv,.tsv,.txt,text/csv,text/plain" id="file"></label>
+  <textarea id="paste" aria-label="粘贴日线表格" placeholder="也可以直接粘贴带表头的表格数据"></textarea>
+  <p id="err" role="alert"></p><button id="runImport" class="gold full">导入并筛选</button>
+  <p>文件留在本机，刷新页面即可返回市场快照。</p>`)
+  $('sample').onclick=()=>{
+    const t='代码,名称,日期,开盘,收盘,最高,最低,成交量,流通股本(亿股)'
+    const rows=activeBars?activeBars.map(([d,o,c,h,l,v])=>[selected.code,'"'+(selected.name||'').replace(/^[=+\-@]/,"'$&").replaceAll('"','""')+'"',d,o,c,h,l,v,selected.floatShares].join(',')):[]
+    download('日线模板.csv','\uFEFF'+[t,...rows].join('\r\n'))
+  }
+  $('file').onchange=()=>{$('fileName').textContent=$('file').files[0]?.name||'选择 CSV / TSV 文件';$('paste').value=''}
+  $('paste').oninput=()=>{$('file').value='';$('fileName').textContent='选择 CSV / TSV 文件'}
+  $('runImport').onclick=async()=>{
+    const err=$('err')
+    try{
+      const file=$('file').files[0]
+      if(file?.size>32*1024*1024)throw Error('文件超过 32 MB，请拆分后导入。')
+      let text=$('paste').value
+      if(file) {
+        const data=await file.arrayBuffer()
+        try{text=new TextDecoder('utf-8',{fatal:true}).decode(data)}catch{text=new TextDecoder('gb18030').decode(data)}
+      }
+      if(!err.isConnected)return
+      const stocks=parseTable(text)
+      const date=stocks.map(s=>s.bars.at(-1)[0]).sort().at(-1)
+      const valid=stocks.filter(s=>s.bars.at(-1)[0]===date && s.bars.length>=250)
+      if(!valid.length)throw Error('没有可用的股票，请检查最新日期和 250 个交易日的要求。')
+      if(settings.excludeST && valid.some(s=>!s.name))throw Error('当前已开启排除 ST，请提供名称列或关闭该选项。')
+      if(settings.cap!==null && valid.every(s=>!s.floatShares))throw Error('当前已限制股本，请提供流通股本或关闭该选项。')
+      dataset={items:valid.map(fromBars),date,total:stocks.length,skipped:stocks.length-valid.length,local:true}
+      scope='all';$('modal').close();switchView('matches',true)
+      toast('已导入 '+valid.length+' 只，符合 '+candidates.length+' 只')
+    }catch(error){err.textContent=error.message}
+  }
+}
+function restore() {
+  if(!snapshot)return loadMarket(true)
+  dataset=snapshot;scope='all';switchView('matches',true)
+}
+async function loadMarket(manual=false){
+  $('refresh').disabled=true
+  try{
+    const response=await fetch('./data/market.json',{cache:'no-cache'})
+    if(!response.ok)throw Error()
+    const data=await response.json()
+    if(!data.items?.length || !data.date)throw Error()
+    const old=snapshot?.date
+    snapshot=data
+    if(dataset?.local && !manual)return
+    dataset=data
+    switchView(view,true)
+    if(manual)toast(old===data.date?'当前最新快照为 '+data.date:'已载入 '+data.date+' 行情')
+  } catch {
+    if(!dataset){
+      $('date').textContent='读取失败'
+      $('quote').innerHTML='<div class="placeholder"><b>暂时无法载入市场快照</b><span>可以重试或导入本机日线</span><button class="outline" id="reload">重新加载</button></div>'
+      $('reload').onclick=()=>loadMarket(true)
+    }else toast('更新失败，已保留原有数据')
+  } finally { $('refresh').disabled=false }
+}
+$('refresh').onclick=()=>loadMarket(true)
+loadMarket()
