@@ -1,5 +1,5 @@
 import { analyze, check, defaults, formula } from './engine.mjs'
-import { fetchStock } from './quotes.mjs'
+import { fetchStock, fetchEastmoney } from './quotes.mjs?v=2'
 import { parseTable, toCSV } from './table.mjs'
 import { drawChart } from './chart.mjs'
 import { icon } from './icons.mjs'
@@ -222,7 +222,7 @@ function values(s){
   return [s.streak?'连续 '+s.streak+' 天':'未形成',num(s.drop)+'%',num(s.position)+'%',num(s.volume)+'×']
 }
 function sourceWarning(s) {
-  if (detailSource) return detailSource + ' · 返回快照'
+  if (detailSource) return detailSource + ' · 返回'
   if (s.gap) return '历史价格有异常跳变，点此复核'
   return ''
 }
@@ -287,6 +287,21 @@ async function selectStock(s,scroll=false,source='') {
 }
 
 $('metrics').onclick=e=>{if(e.target.closest('button'))reason()}
+function volumeDetails() {
+  if(!activeBars)return ''
+  const lines=activeBars.slice(-3).map(([date,,,,,vol],i)=>{
+    const end=activeBars.length-3+i
+    const prev=activeBars[end-1][5]
+    const average=activeBars.slice(end-4,end+1).reduce((total,b)=>total+b[5],0)/5
+    const ratio=average?vol/average:0
+    return `<span>${esc(date.slice(5))}</span><span>${num(vol/10000)} 万</span><span>${num(average/10000)} 万</span><span class="${vol>prev && ratio>settings.volume?'down':''}">${vol>prev?'↑':'–'} ${num(ratio)}×</span>`
+  })
+  return `<details><summary>近 3 日成交量明细</summary><div class="compare volumes"><b>日期</b><b>当日量</b><b>5 日均量</b><b>倍数</b>${lines.join('')}</div><p>单位为手。↑ 表示大于前日成交量，绿色表示当天通过放量条件。</p></details>`
+}
+function quoteLink(code) {
+  const market=code.startsWith('6')?'sh':'sz'
+  return `<a href="https://quote.eastmoney.com/${market}${code}.html" target="_blank" rel="noopener noreferrer">打开东方财富行情页 ↗</a>`
+}
 function reason() {
   const s=selected, flags=check(s,settings)
   const checks=[
@@ -297,10 +312,11 @@ function reason() {
   ]
   if(settings.cap!=null) checks.push(['流通股本','< '+settings.cap+' 亿股',flags.cap,s.floatShares?num(s.floatShares,4)+' 亿股':'缺少股本数据，未入选。'])
   if(settings.excludeST) checks.push(['排除 ST','',flags.st,s.isST?'名称含风险警示前缀。':'未检测到风险警示前缀。'])
-  modal('条件核对 · '+(s.name || s.code),`<p>${s.date} 收盘 · ${detailSource || (dataset.local?'本机导入':'QlibData')}</p>`+
+  modal('条件核对 · '+(s.name || s.code),`<p>${s.date} 收盘 · ${detailSource || (dataset?.local?'本机导入':'QlibData')}</p>`+
     checks.map(([title,target,ok,desc],i)=>`<div class="explain"><h3><i class="${ok?'down':'up'}">${icon(ok?'check':'close')}</i>${title} ${esc(target)}<b>${values(s)[i]||''}</b></h3><p>${desc}</p></div>`).join('')+
-    (!dataset.local && !detailSource ? '<button id="verify" class="full outline">用腾讯日线复核此股</button>':'')+
-    '<p>条件按原始精度比较，界面显示值经过四舍五入。历史跳变可能来自除权或行情异常，需结合其他来源核实。</p>')
+    volumeDetails()+
+    (!dataset?.local && !detailSource ? '<button id="verify" class="full outline">用东方财富日线复核此股</button>':'')+
+    '<p>条件按原始精度比较，界面显示值经过四舍五入。历史跳变可能来自除权或行情异常，需结合其他来源核实。'+(dataset?.local?'':quoteLink(s.code))+'</p>')
   if($('verify'))$('verify').onclick=()=>verify(s.code)
 }
 
@@ -315,8 +331,8 @@ $('about').onclick=$('dateBtn').onclick=()=>{
    <p>共 ${d?.total||0} 只，纳入 ${d?.items.length||0} 只，跳过 ${d?.skipped||0} 只。仅使用有当日数据且至少有 250 根有效日线的股票。</p>
    ${d?.excluded?`<p>缺少当日日线 ${d.excluded.outdated} 只，历史不足 ${d.excluded.short} 只，数据异常 ${d.excluded.invalid} 只。</p>`:''}
    <h3>收盘快照</h3><p>沪深日线来自 <a href="https://github.com/MarkWang2021/QlibData" target="_blank" rel="noopener">QlibData</a>。名称和流通股本优先采用同日东方财富估值表，缺失时使用数据集的股票名单，股本留空。系统计划每周一至周五北京时间 21:36 检查更新，发布时间受数据源和 GitHub 构建影响。以页面日期为准。</p>
-   <h3>单股复核</h3><p>点击图表下的指标查看明细，可按代码请求腾讯前复权日线。不同来源的除权处理、交易日和量值精度可能不同。列表中的提示符表示历史涨跌异常，点击指标复核。盘中查询可能包含未收盘日线。</p>
-   <p>自选和参数仅保存在当前浏览器。导入的日线只在本机内存处理。主动复核时会将六位代码发送给腾讯行情。</p>`)
+   <h3>单股复核</h3><p>点击图表下的指标查看明细，可按代码请求东方财富前复权日线，若不可用可切换至腾讯。不同来源的除权处理、交易日和量值精度可能不同。列表中的提示符表示历史涨跌异常，点击指标复核。盘中查询可能包含未收盘日线。</p>
+   <p>自选和参数仅保存在当前浏览器。导入的日线只在本机内存处理。只有主动复核时才会将六位代码发送给所选的行情来源。</p>`)
 }
 $('guideBtn').onclick=()=>{
   modal('策略说明',`<p>依据三胎老爸的<a href="https://mp.weixin.qq.com/s/voCJXFwpmOB6bBpjqX2GvA" target="_blank" rel="noopener">《底部金三角选股器（实战版）》</a>。以下四条须同时满足，数值为当前已应用的条件。</p>
@@ -336,28 +352,32 @@ function fromBars(stock) {
   const stats=analyze(stock)
   return {...stats, bars:stock.bars, spark:stock.bars.slice(-20).map(b=>b[2])}
 }
-async function verify(code) {
+async function verify(code, provider='东方财富') {
   liveRequest?.abort()
   const controller=liveRequest=new AbortController()
-  modal('腾讯日线复核','<p>正在查询 '+code+' …</p>')
+  modal(provider+'日线复核','<p>正在查询 '+code+' …</p>')
   try{
-    const result=fromBars(await fetchStock(code,controller.signal))
+    const getQuote=provider==='东方财富'?fetchEastmoney:fetchStock
+    const result=fromBars(await getQuote(code,controller.signal))
     if(controller.signal.aborted || !$('modal').open)return
     const base=snapshot?.items.find(s=>s.code===code)
     const comparison=[base,result].map(s=>s?values(s):['—','—','—','—'])
+    if(result.floatShares==null && base?.date===result.date)result.floatShares=base.floatShares
+    const missing=settings.cap!=null && !result.floatShares
     const passed=check(result,settings).pass
     modal((result.name||code)+' · 单股复核',`
-      <p>腾讯前复权日线截至 ${result.date}，${passed?'满足':'未满足'}当前筛选条件。盘中数据可能变化。</p>
-      <div class="compare"><b>数据源</b><b>市场快照</b><b>腾讯行情</b>
+      <p>${provider}前复权日线截至 ${result.date}，${missing?'缺少同日流通股本，无法通过股本限制':(passed?'满足':'未满足')+'当前筛选条件'}。盘中数据可能变化。</p>
+      <div class="compare"><b>数据源</b><b>市场快照</b><b>${provider}</b>
       <span>交易日</span><span>${base?.date||'—'}</span><span>${result.date}</span>
       ${params.map((p,i)=>'<span>'+p[1]+'</span><span>'+comparison[0][i]+'</span><span>'+comparison[1][i]+'</span>').join('')}</div>
       <p>复核仅用于对照，筛选列表保留原数据。</p>
-      <button id="showLive" class="gold full">查看腾讯 K 线</button>`)
-    $('showLive').onclick=()=>{$('modal').close();selectStock(result,true,'腾讯复核 · '+result.date+' · 仅对照')}
+      <button id="showLive" class="gold full">查看${provider} K 线</button>`)
+    $('showLive').onclick=()=>{$('modal').close();selectStock(result,true,provider+'复核 · '+result.date+' · 对照')}
   }catch(err){
     if(!controller.signal.aborted){
-      modal('单股复核',`<p>${esc(err.message)}</p><p>可导入本机日线复核，市场快照仍可使用。</p><button class="full outline" id="retryVerify">重新查询</button>`)
-      $('retryVerify').onclick=()=>verify(code)
+      const alternate=provider==='东方财富'?'腾讯':'东方财富'
+      modal('单股复核',`<p>${esc(err.message)}</p><p>可${quoteLink(code)} 或导入日线核对，市场快照仍可使用。</p><button class="full outline" id="retryVerify">改用${alternate}复核</button>`)
+      $('retryVerify').onclick=()=>verify(code,alternate)
     }
   }
 }
@@ -372,7 +392,7 @@ function suggest(){
   if(!q)return
   const matches=dataset?.items.filter(s=>s.code.includes(q)||s.name?.normalize('NFKC').toUpperCase().replace(/\s/g,'').includes(q.replace(/\s/g,''))).slice(0,7)||[]
   $('suggest').innerHTML=matches.map(s=>`<button data-hit="${s.code}">${ticker(s)}<span class="${color(s.change)}">${num(s.close)}</span> ${icon('arrow')}</button>`).join('')+
-    (/^(00|30|60|68)\d{4}$/.test(q)?`<button data-live="${q}">腾讯日线复核 ${q}${icon('upRight')}</button>`:'')
+    (/^(00|30|60|68)\d{4}$/.test(q)?`<button data-live="${q}">东方财富复核 ${q}${icon('upRight')}</button>`:'')
   if(!$('suggest').children.length)$('suggest').innerHTML='<p>未找到匹配股票，可输入沪深六位代码复核。</p>'
 }
 $('suggest').onclick=e=>{

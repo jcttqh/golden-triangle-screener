@@ -293,3 +293,10 @@ textarea{height:112px;resize:vertical;border-style:solid}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
 #filterError{color:var(--red);font-size:13px;margin:0 0 8px}
+#modalBody details{margin:0 0 15px;border:1px solid var(--line);border-radius:9px;padding:10px 12px}
+#modalBody summary{cursor:pointer;color:var(--gold);font-size:13px}
+#modalBody .volumes{grid-template-columns:.8fr 1.25fr 1.25fr 1fr;font-size:12px}
+#modalBody .volumes>:nth-child(3n+1){text-align:right;color:inherit}
+#modalBody .volumes>:nth-child(4n+1){text-align:left;color:var(--muted)}
+#modalBody .volumes .down{color:var(--green)}
+@media(max-width:365px){#modalBody .volumes{font-size:11px}#modalBody details{padding-inline:6px}}

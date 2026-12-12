@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { fetchStock, fetchUniverse } from './quotes.mjs'
+import { fetchStock, fetchUniverse, fetchEastmoney } from './quotes.mjs'
 
 function fixture(t, ...responses) {
   const calls = []
@@ -67,4 +67,24 @@ test('不把截断、重复或日期不一致的清单当成完整股票池', as
     latest, { result: { data: [{ ...row, TRADE_DATE: '2026-12-10' }], count: 1, pages: 1 } },
   )
   for (let i = 0; i < 3; i++) await assert.rejects(fetchUniverse(), /股票池不完整/)
+})
+
+test('东方财富日线复核保留复权类型、价格顺序和流通股本缺失状态', async t => {
+  const calls=fixture(t,{data:{code:'002297',market:0,name:'博云新材',klines:[
+    '2026-12-10,14.07,14.03,14.16,13.55,805270',
+    '2026-12-11,13.68,13.87,14.35,13.55,644517',
+  ]}})
+  assert.deepEqual(await fetchEastmoney('002297'),{code:'002297',name:'博云新材',floatShares:null,bars:[
+    ['2026-12-10',14.07,14.03,14.16,13.55,805270],
+    ['2026-12-11',13.68,13.87,14.35,13.55,644517],
+  ]})
+  assert.equal(calls[0].url.searchParams.get('fqt'),'1')
+  assert.equal(calls[0].url.searchParams.get('secid'),'0.002297')
+})
+
+test('复核时拒绝市场代码不一致和字段缺失',async t=>{
+  fixture(t,{data:{code:'600519',market:0,klines:['2026-12-11,1,2,3,1,5']}},
+    {data:{code:'600519',market:1,klines:['2026-12-11,1,2,,1,5']}})
+  await assert.rejects(fetchEastmoney('600519'),/匹配/)
+  await assert.rejects(fetchEastmoney('600519'),/缺少/)
 })

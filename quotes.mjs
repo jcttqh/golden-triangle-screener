@@ -93,3 +93,23 @@ export async function fetchUniverse(signal) {
   }
   return { stocks: [...stocks.values()], date, total }
 }
+
+// 东方财富独立复核。K 线接口不带流通股本，调用方只能匹配同日股本。
+export async function fetchEastmoney(code, signal) {
+  if (typeof code !== 'string' || !mainland.test(code)) throw new Error('请使用沪深 A 股的 6 位代码。')
+  const market = code.startsWith('6') ? 1 : 0
+  const url = 'https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=' + market + '.' + code +
+    '&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56&klt=101&fqt=1&end=20500101&lmt=280'
+  const { data } = await readJSON(url, signal, '东方财富 ' + code + ' 日线')
+  if (data?.code !== code || data.market !== market || !Array.isArray(data.klines) || !data.klines.length) {
+    throw new Error('东方财富未返回匹配的日线，请核对代码。')
+  }
+  const bars = data.klines.map(line => {
+    const [date, ...values] = String(line).split(',')
+    if (!isoDay.test(date) || values.length !== 5 || values.some(v => !v.trim() || !Number.isFinite(+v))) {
+      throw new Error('东方财富日线缺少有效价格或成交量。')
+    }
+    return [date, ...values.map(Number)]
+  }).filter(row => row[5] > 0)
+  return { code, name: data.name || code, floatShares: null, bars }
+}
