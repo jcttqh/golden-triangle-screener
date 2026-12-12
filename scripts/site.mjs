@@ -23,6 +23,10 @@ if(url||key){
     banner:{js:'/*! See licenses.txt for dependency licenses */'},outfile:out+'/supabase.mjs',bundle:true,format:'esm',platform:'browser',minify:true,target:'es2020'
   })
   html=html.replace('<!-- cloud -->','<meta name="supabase" content="'+url+'" data-key="'+key+'">')
+  await mkdir(out+'/private',{recursive:true})
+  const gate=await readFile('private/index.html','utf8')
+  await writeFile(out+'/private/index.html',gate.replace('<!-- cloud -->','<meta name="supabase" content="'+url+'" data-key="'+key+'">'))
+  await copyFile('private/main.mjs',out+'/private/main.mjs')
   console.log('已启用 Supabase 客户端')
 }else console.log('未设置云端配置，启用本机自选')
 const policy="default-src 'self'; connect-src 'self' https://web.ifzq.gtimg.cn https://datacenter-web.eastmoney.com https://push2his.eastmoney.com/api/qt/stock/kline/get "+url+"; object-src 'none'; base-uri 'none'; form-action 'self'"
