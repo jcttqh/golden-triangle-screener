@@ -1,0 +1,51 @@
+name: 更新沪深日线并发布选股器
+on:
+  push:
+    branches: [main]
+  schedule:
+    # 21:36 Asia/Shanghai, after the data provider's 20:00 run
+    - cron: '36 13 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test
+      - name: Prepare data and static assets
+        run: |
+          git clone --depth=1 --filter=blob:none --sparse --no-tags https://github.com/MarkWang2021/QlibData.git "$RUNNER_TEMP/QlibData-main"
+          git -C "$RUNNER_TEMP/QlibData-main" sparse-checkout set qlib_data/cn_data
+          git -C "$RUNNER_TEMP/QlibData-main" rev-parse HEAD
+          mkdir -p _site
+          cp index.html styles.css app.mjs chart.mjs engine.mjs icons.mjs quotes.mjs table.mjs logo.svg QlibData-LICENSE.txt _site/
+          node build.mjs "$RUNNER_TEMP/QlibData-main" _site/data
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment
