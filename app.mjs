@@ -3,6 +3,9 @@ import { fetchStock, fetchEastmoney } from './quotes.mjs?v=2'
 import { parseTable, toCSV } from './table.mjs'
 import { drawChart } from './chart.mjs'
 import { icon } from './icons.mjs'
+import { Portfolio, entry, prefix, guestData } from './portfolio.mjs'
+import { accountUI } from './account.mjs'
+import { watchRow, watchEditor, watchToolbar, watchChange } from './watch.mjs'
 
 const $ = id => document.getElementById(id)
 const all = selector => [...document.querySelectorAll(selector)]
@@ -10,11 +13,6 @@ const esc = val => String(val ?? '').replace(/[&<>"']/g, v => ({ '&':'&amp;', '<
 const num = (v, digits = 2) => Number.isFinite(v) ? v.toFixed(digits) : '—'
 const percent = n => (n > 0 ? '+' : '') + num(n) + '%'
 const color = n => n > 0 ? 'up' : n < 0 ? 'down' : 'flat'
-const storageKey = 'golden-triangle-v1:'
-const read = (k, def) => { try {return JSON.parse(localStorage.getItem(storageKey+k)) ?? def} catch { return def } }
-function save(k, value) {
-  try {localStorage.setItem(storageKey+k, JSON.stringify(value))} catch {toast('浏览器未允许保存，设置仅本次有效')}
-}
 const mobile = matchMedia('(max-width: 800px)')
 const params = [
   ['days','多头排列','MA5 > MA10 > MA20','≤','天',1,60,1],
@@ -27,8 +25,11 @@ const scopes = {
   all:['沪深 A 股',/./], sh:['沪市主板',/^60/],sz:['深市主板',/^00/],
   gem:['创业板',/^30/],star:['科创板',/^68/],
 }
-const stars = new Set(read('stars', []))
-let settings = {...defaults, ...read('settings', {})}
+let storage
+try{storage=window.localStorage}catch{}
+const portfolio=new Portfolio(storage,toast,portfolioChanged)
+const account=accountUI(portfolio,{modal,toast})
+let stars=portfolio.records,settings=portfolio.filters,group=null
 let snapshot, dataset, selected, period=60, scope='all', view='matches', page=1
 let filtered=[], candidates=[], sortBy='streak', direction=1
 let chartCleanup, chartRequest, toastTimer, liveRequest, activeBars, detailSource=''
@@ -94,12 +95,11 @@ $('drawer').onclose=()=>{
   populate(settings)
 }
 mobile.onchange=()=>{ if($('drawer').open)$('drawer').close() }
-$('filterForm').onsubmit=e=>{
+$('filterForm').onsubmit=async e=>{
   e.preventDefault()
   if(!dataset) return formError('请先载入或导入日线')
   if($('useCap').checked && !dataset.items.some(x=>x.floatShares>0))return toast('此数据集没有流通股本，请关闭此限制或重新导入')
-  settings=formValues()
-  save('settings',settings)
+  if(!await portfolio.saveFilters(formValues()))return formError('筛选参数未保存，请检查账户同步状态或本机存储后重试。')
   $('drawer').close()
   switchView('matches', true)
   toast('已筛选 '+pool().length.toLocaleString()+' 只，符合条件 '+filtered.length+' 只')
@@ -133,7 +133,8 @@ function switchView(next,resetDetail=false) {
   $('viewAll').setAttribute('aria-pressed',view==='all')
   const current=pool()
   candidates=current.filter(s=>check(s,settings).pass)
-  filtered=view==='matches'?[...candidates]:view==='all'?current:dataset?.items.filter(s=>stars.has(s.code))||[]
+  if(group!==null&&![...stars.values()].some(r=>r.group_name===group))group=null
+  filtered=view==='matches'?[...candidates]:view==='all'?current:dataset?.items.filter(s=>inGroup(s.code))||[]
   sortList()
   renderList()
   if(resetDetail && filtered.length) selectStock(filtered[0])
@@ -141,7 +142,7 @@ function switchView(next,resetDetail=false) {
   else if(selected)quoteInfo()
 }
 $('mainTab').onclick=()=>switchView('matches',true)
-$('starTab').onclick=()=>switchView('stars',true)
+$('starTab').onclick=()=>{group=null;switchView('stars',true)}
 $('viewAll').onclick=()=>switchView(view==='matches'?'all':'matches',true)
 function sortList() {
   const key=sortBy
@@ -162,13 +163,98 @@ function favorite(s) {
   const active=stars.has(s.code)
   return `<button class="favorite ${active?'on':''}" data-fav="${s.code}" aria-label="${active?'移出自选':'加入自选'} ${esc(s.name||s.code)}" aria-pressed="${active}">${icon('star')}</button>`
 }
-function toggleFavorite(code) {
-  if(stars.has(code))stars.delete(code)
-  else stars.add(code)
-  save('stars',[...stars])
-  toast(stars.has(code)?'已加入本机自选':'已移出自选')
-  if(view==='stars' && !stars.has(code))switchView('stars',selected?.code===code)
-  else { updateSource(); renderList(); if(selected)quoteInfo() }
+function portfolioChanged(kind){
+  account.refresh()
+  if(kind==='status')return
+  if(kind==='account'){
+    group=null
+    $('modalBody').replaceChildren()
+    $('modalTitle').textContent=''
+    hideSearch()
+  }
+  const oldFilters=settings
+  stars=portfolio.records
+  settings=portfolio.filters
+  const reset=kind==='account'||JSON.stringify(settings)!==JSON.stringify(oldFilters)
+  if(reset)populate(settings)
+  if(!dataset)return
+  if(view==='stars'||reset){
+    const oldPage=page
+    switchView(view,reset||!selected||!inGroup(selected.code))
+    if(!reset&&oldPage>1){page=Math.max(1,Math.min(oldPage,Math.ceil(filtered.length/pageSize)));renderList()}
+  }else{
+    updateSource();renderList()
+    if(selected)quoteInfo()
+  }
+}
+window.addEventListener('storage',e=>{
+  if(portfolio.user||!(e.key===null||e.key.startsWith(prefix)))return
+  Object.assign(portfolio,guestData(storage))
+  portfolioChanged('load')
+})
+function inGroup(code){return stars.has(code)&&(group===null||stars.get(code).group_name===group)}
+async function toggleFavorite(code,confirmed=false) {
+  const before=stars.get(code)
+  if(before&&!confirmed&&(before.note||before.group_name||before.added_on)){
+    modal('移出自选','<p>将移除 '+esc(code)+' 的分组、备注和加入时行情。重新加入会按新的行情记录。</p><button class="outline full" id="confirmRemove">确认移出</button>')
+    $('confirmRemove').onclick=()=>{$('modal').close();toggleFavorite(code,true)}
+    return
+  }
+  const stock=dataset?.items.find(s=>s.code===code)
+  if(before){
+    if(await portfolio.remove(code))toast('已移出自选')
+  }else{
+    // An imported series stays local. Only use the public snapshot as a cloud reference.
+    const reference=snapshot?.items.find(s=>s.code===code)||(!dataset?.local?stock:null)
+    if(await portfolio.saveItem(entry(code,{added_on:reference?.date,added_price:reference?.close})))
+      toast(portfolio.user?'已加入云端自选':'已加入本机自选')
+  }
+}
+function editStock(code){
+  const before=stars.get(code)
+  if(!before)return
+  const stock=dataset?.items.find(s=>s.code===code)
+  modal('编辑自选',watchEditor(before,stock,stars))
+  const form=$('watchForm')
+  form.onclick=e=>{
+    const preset=e.target.closest('[data-preset]')
+    if(preset)form.elements.group_name.value=preset.dataset.preset
+  }
+  form.onsubmit=async e=>{
+    e.preventDefault()
+    const record={...before,group_name:form.elements.group_name.value.trim(),note:form.elements.note.value.trim()}
+    const btn=form.querySelector('[type=submit]')
+    btn.disabled=true
+    if(await portfolio.saveItem(record,before)){
+      if(form.isConnected)$('modal').close()
+      toast('分组和备注已保存')
+    }else if(form.isConnected){
+      $('watchError').textContent='未能确认保存，请保留备注内容，检查同步状态后重试。'
+    }
+    btn.disabled=false
+  }
+}
+function watchControls(){
+  $('watchBar').hidden=view!=='stars'
+  $('watchTools').innerHTML=view==='stars'?watchToolbar(stars,group):''
+  $('missingQuotes').innerHTML=''
+  if(view!=='stars')return
+  const active=$('watchTools').querySelector('[aria-pressed=true]')
+  if(active)active.parentElement.scrollLeft=Math.max(0,active.offsetLeft-active.parentElement.offsetLeft-20)
+  const visible=new Set(filtered.map(s=>s.code))
+  const missing=[...stars.keys()].filter(code=>inGroup(code)&&!visible.has(code))
+  if(missing.length)$('missingQuotes').innerHTML='<details><summary>'+missing.length+' 只自选暂无当前行情，点击管理</summary>'+
+    missing.map(code=>'<div><span>'+code+'</span><button data-edit="'+code+'">编辑</button><button data-fav="'+code+'">移出</button></div>').join('')+'</details>'
+}
+$('watchTools').onclick=e=>{
+  const btn=e.target.closest('button')
+  if(!btn)return
+  group=btn.dataset.group??null
+  switchView('stars',true)
+}
+$('missingQuotes').onclick=e=>{
+  if(e.target.dataset.edit)editStock(e.target.dataset.edit)
+  if(e.target.dataset.fav)toggleFavorite(e.target.dataset.fav)
 }
 function spark(s) {
   const a=s.spark
@@ -180,6 +266,7 @@ function ticker(s) {
   return `<span class="ticker"><strong>${esc(s.name||s.code)}</strong><small>${s.code.startsWith('6')?'沪':'深'} ${s.code}${s.gap?'<em title="历史价格跳变，请复核">!</em>':''}</small></span>`
 }
 function renderList() {
+  watchControls()
   $('count').textContent=filtered.length.toLocaleString()+' 只'
   $('export').disabled=!filtered.length
   const rows=filtered.slice((page-1)*pageSize,page*pageSize)
@@ -190,7 +277,7 @@ function renderList() {
     $('prev').onclick=()=>move(-1);$('next').onclick=()=>move(1)
   }
   if(!rows.length){
-    $('list').innerHTML=`<div class="empty">${view==='stars'?'点击股票旁的星标加入自选，自选保存在本机浏览器。':'可调整筛选条件，或切换至全部股票逐一检查。'}</div>`
+    $('list').innerHTML=`<div class="empty">${view==='stars'?(stars.size?'当前分组暂无可用行情。':'点击股票旁的星标加入自选。'):'可调整筛选条件，或切换至全部股票逐一检查。'}</div>`
     return
   }
   const headers = columns.map(([key,title])=>`<div class="${key}">${key==='spark'?title:`<button data-key="${key}" class="${key===sortBy?'sorted':''}">${title}${key===sortBy?(direction===1?' ↑':' ↓'):icon('chevrons')}</button>`}</div>`).join('')
@@ -201,10 +288,12 @@ function renderList() {
       <div class="spark">${spark(s)}</div><div class="streak">${s.streak+' 天'}</div>
       <div class="drop">${num(s.drop)}%</div><div class="position">${num(s.position)}%</div>
       <div class="volume">${num(s.volume)}×</div><div class="arrow">${icon('arrow')}</div>
+      ${view==='stars'?watchRow(stars.get(s.code),s):''}
     </div>`).join('')
 }
 $('list').onclick=e=>{
   const btn=e.target.closest('button')
+  if(btn?.dataset.edit)return editStock(btn.dataset.edit)
   if(btn?.dataset.fav)return toggleFavorite(btn.dataset.fav)
   if(btn?.dataset.key)return sort(btn.dataset.key)
   const row=e.target.closest('[data-code]')
@@ -332,7 +421,7 @@ $('about').onclick=$('dateBtn').onclick=()=>{
    ${d?.excluded?`<p>缺少当日日线 ${d.excluded.outdated} 只，历史不足 ${d.excluded.short} 只，数据异常 ${d.excluded.invalid} 只。</p>`:''}
    <h3>收盘快照</h3><p>沪深日线来自 <a href="https://github.com/MarkWang2021/QlibData" target="_blank" rel="noopener">QlibData</a>。名称和流通股本优先采用同日东方财富估值表，缺失时使用数据集的股票名单，股本留空。系统计划每周一至周五北京时间 21:36 检查更新，发布时间受数据源和 GitHub 构建影响。以页面日期为准。</p>
    <h3>单股复核</h3><p>点击图表下的指标查看明细，可按代码请求东方财富前复权日线，若不可用可切换至腾讯。不同来源的除权处理、交易日和量值精度可能不同。列表中的提示符表示历史涨跌异常，点击指标复核。盘中查询可能包含未收盘日线。</p>
-   <p>自选和参数仅保存在当前浏览器。导入的日线只在本机内存处理。只有主动复核时才会将六位代码发送给所选的行情来源。</p>`)
+   <p>游客自选和筛选参数保存在当前浏览器。登录后，账户的自选代码、加入时行情、分组、备注和已应用的筛选参数保存到 Supabase。导入文件仅在本机处理。主动复核时，代码会发送给所选行情来源。</p>`)
 }
 $('guideBtn').onclick=()=>{
   modal('策略说明',`<p>依据三胎老爸的<a href="https://mp.weixin.qq.com/s/voCJXFwpmOB6bBpjqX2GvA" target="_blank" rel="noopener">《底部金三角选股器（实战版）》</a>。以下四条须同时满足，数值为当前已应用的条件。</p>
@@ -416,7 +505,8 @@ function download(name,text){
 }
 $('export').onclick=()=>{
   const fields=[['date','日期'],['close','收盘'],['change','涨跌幅','%'],['streak','多头天数'],['drop','距高点跌幅','%'],['position','区间位置','%'],['volume','放量倍数'],['volumeDate','放量日期'],['floatShares','流通股本','亿股'],['match','符合条件'],['warning','历史跳变']].map(([key,label,unit])=>({key,label,unit}))
-  const records=filtered.map(s=>({code:s.code,name:s.name,values:{...s,match:check(s,settings).pass?'是':'否',warning:s.gap?'请复核':''}}))
+  if(view==='stars')fields.push({key:'group_name',label:'自选分组'},{key:'note',label:'备注'},{key:'added_on',label:'加入时行情日'},{key:'added_price',label:'加入时收盘价'},{key:'since',label:'加入后涨跌',unit:'%'})
+  const records=filtered.map(s=>({code:s.code,name:s.name,values:{...s,...stars.get(s.code),since:watchChange(stars.get(s.code),s)?.toFixed(2),match:check(s,settings).pass?'是':'否',warning:s.gap?'请复核':''}}))
   download($('resultLabel').textContent+'-'+dataset.date+'.csv',toCSV(fields,records))
 }
 $('importBtn').onclick=()=>{
@@ -484,3 +574,4 @@ async function loadMarket(manual=false){
 }
 $('refresh').onclick=()=>loadMarket(true)
 loadMarket()
+account.start()

@@ -5,10 +5,13 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#0c0f15">
   <meta name="description" content="按均线排列、250 日跌幅、区间位置和成交量筛选沪深 A 股，查看日 K 线并保存自选。">
+  <!-- cloud -->
+  <meta name="referrer" content="no-referrer">
   <title>底部金三角选股器</title>
   <link rel="icon" href="./logo.svg">
-  <link rel="stylesheet" href="./styles.css?v=2">
-  <script type="module" src="./app.mjs?v=2"></script>
+  <link rel="stylesheet" href="./styles.css?v=3">
+  <link rel="stylesheet" href="./watch.css">
+  <script type="module" src="./app.mjs?v=3"></script>
 </head>
 <body>
 <header>
@@ -21,6 +24,7 @@
     <div class="headTools">
       <button id="guideBtn" aria-label="策略说明"><i data-i="book"></i><span>策略说明</span></button>
       <button id="importBtn" class="outline" aria-label="导入日线"><i data-i="upload"></i><span>导入日线</span></button>
+      <button id="accountBtn" hidden aria-label="登录" aria-haspopup="dialog"><i data-i="user"></i><span id="accountText">登录</span></button>
     </div>
   </div>
 </header>
@@ -40,6 +44,7 @@
       <div id="suggest" hidden></div>
     </div>
   </div>
+  <div id="syncAlert" hidden role="status"><span id="syncMessage"></span><button id="syncRetry">重新同步</button></div>
   <div id="notice" hidden role="status"></div>
   <div class="grid">
     <div id="filterArea">
@@ -77,6 +82,11 @@
         <button class="mobile" id="sortBtn" aria-label="调整结果排序"><i data-i="sort"></i>排序</button>
         <button id="export" disabled><i data-i="export"></i>导出<span> CSV</span></button>
       </div>
+    </div>
+    <div id="watchBar" hidden>
+      <div id="syncBar"><span id="syncText">自选仅保存在当前浏览器</span><button id="syncAction" hidden>登录同步</button></div>
+      <div id="watchTools"></div>
+      <div id="missingQuotes"></div>
     </div>
     <div id="list" role="region" aria-label="股票列表"></div>
     <div id="paging"></div>

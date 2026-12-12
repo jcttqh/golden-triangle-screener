@@ -25,14 +25,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: node --test
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - name: Build site
+        run: npm run build
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
       - name: Prepare data and static assets
         run: |
           git clone --depth=1 --filter=blob:none --sparse --no-tags https://github.com/MarkWang2021/QlibData.git "$RUNNER_TEMP/QlibData-main"
           git -C "$RUNNER_TEMP/QlibData-main" sparse-checkout set qlib_data/cn_data
           git -C "$RUNNER_TEMP/QlibData-main" rev-parse HEAD
-          mkdir -p _site
-          cp index.html styles.css app.mjs chart.mjs engine.mjs icons.mjs quotes.mjs table.mjs logo.svg QlibData-LICENSE.txt _site/
           node build.mjs "$RUNNER_TEMP/QlibData-main" _site/data
       - uses: actions/upload-pages-artifact@v3
         with:
