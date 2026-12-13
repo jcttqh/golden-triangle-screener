@@ -6,6 +6,7 @@ import {
 import { join } from 'node:path'
 import { analyze } from './engine.mjs'
 import { fetchUniverse } from './quotes.mjs'
+import { buildETF } from './scripts/etf-build.mjs'
 
 const [, , root, output] = process.argv
 if (!root || !output) throw new Error('用法：node build.mjs QlibData解压目录 输出目录')
@@ -111,6 +112,7 @@ if (existsSync(marketFile) && json(marketFile).date > date) {
 const stocks = await universe(date)
 const items = []
 const charts = new Map()
+const priorDates = new Map()
 const excluded = { outdated: 0, short: 0, invalid: 0 }
 for (const stock of stocks.sort((a, b) => a.code.localeCompare(b.code))) {
   const bars = readBars(stock.code, date)
@@ -118,6 +120,8 @@ for (const stock of stocks.sort((a, b) => a.code.localeCompare(b.code))) {
   if (bars.length < 250) { excluded.short++; continue }
   try {
     const stats = analyze({ ...stock, bars })
+    const previous = bars.at(-2)[0]
+    priorDates.set(previous, (priorDates.get(previous) || 0) + 1)
     items.push({ ...stats, gap: hasGap(stock.code, bars), spark: bars.slice(-20).map(bar => bar[2]) })
     charts.set(stock.code, JSON.stringify(bars))
   } catch (error) {
@@ -129,10 +133,13 @@ const total = stocks.length
 const skipped = total - items.length
 console.log(`${date} 沪深 ${total} 只，纳入 ${items.length} 只，排除 ${skipped} 只。`, excluded)
 if (items.length < minCount) throw new Error(`有效股票不足 ${minCount} 只，停止构建。`)
+const previous = [...priorDates].find(([,count]) => count >= minCount)?.[0]
+const {items:funds,etf} = await buildETF(date,previous,charts)
+items.push(...funds)
 
 // Keep all validation ahead of writes. The Pages workflow publishes only on success.
 const chartDir = join(output, 'k')
 mkdirSync(chartDir, { recursive: true })
 for (const [code, content] of charts) writeFileSync(join(chartDir, code + '.json'), content)
-writeFileSync(marketFile + '.tmp', JSON.stringify({ date, total, skipped, excluded, items }))
+writeFileSync(marketFile + '.tmp', JSON.stringify({ date, total, skipped, excluded, etf, items }))
 renameSync(marketFile + '.tmp', marketFile)

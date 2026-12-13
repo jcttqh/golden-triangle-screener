@@ -1,9 +1,26 @@
 const colors = { up: '#f56770', down: '#25c4a3', axis: '#878f9e', text: '#e6eaf2' }
 const averages = [[5, '#ffc45c'], [10, '#6ba8ff'], [20, '#c58aff']]
-const price = value => value == null ? '—' : value.toFixed(2)
 const volume = n => n >= 1e8 ? (n / 1e8).toFixed(2) + '亿' :
   n >= 1e4 ? (n / 1e4).toFixed(2) + '万' : String(+n.toFixed(2))
 const clamp = (x, min, max) => Math.max(min, Math.min(max, x))
+
+// Keep data-n untouched so changing instruments restores the preferred window.
+// A shorter history has just one "all available days" option, e.g. 20/60/83.
+export function syncPeriods(menu, length, requested = 60) {
+  const count = Math.min(length, requested)
+  let previous = 0
+  for (const button of menu.querySelectorAll('[data-n]')) {
+    const n = Number(button.dataset.n)
+    const shown = Math.min(n, length)
+    button.hidden = shown === previous
+    const selected = !button.hidden && shown === count
+    button.classList.toggle('active', selected)
+    button.setAttribute('aria-pressed', String(selected))
+    button.textContent = (button.hidden ? n : shown) + '日'
+    previous = shown
+  }
+  return count
+}
 
 function prepare(bars, count) {
   const start = Math.max(0, bars.length - count)
@@ -38,8 +55,17 @@ function curve(ctx, points, step, color) {
   ctx.stroke()
 }
 
-export function drawChart(el, bars, period = 60) {
+export function drawChart(el, bars, period = 60, type) {
+  const digits = type === 'etf' ? 3 : 2
+  const price = value => Number.isFinite(value) ? value.toFixed(digits) : '—'
   const data = prepare(bars, Math.max(1, Math.floor(+period || 60)))
+  if (!data.length) {
+    const note = document.createElement('div')
+    note.className = 'placeholder'
+    note.textContent = '暂无有效日线'
+    el.replaceChildren(note)
+    return () => note.remove()
+  }
   const canvas = document.createElement('canvas')
   const ctx = canvas.getContext('2d')
   const sized = el.clientHeight > 0
@@ -51,7 +77,6 @@ export function drawChart(el, bars, period = 60) {
   canvas.setAttribute('aria-valuemin', '1')
   canvas.setAttribute('aria-valuemax', String(data.length))
   el.replaceChildren(canvas)
-  if (!data.length) return () => canvas.remove()
 
   const maxIndex = data.reduce((a, d, i) => d.h >= data[a].h ? i : a, 0)
   const minIndex = data.reduce((a, d, i) => d.l <= data[a].l ? i : a, 0)
@@ -96,7 +121,7 @@ export function drawChart(el, bars, period = 60) {
     const split = bottom - volHeight - 10, top = 2, pad = 16
     const y = p => high === low ? (top + split) / 2 :
       top + pad + (high - p) * (split - top - 2 * pad) / (high - low)
-    const body = Math.max(pixel, Math.min(step * 0.7, step - pixel))
+    const body = Math.max(pixel, Math.min(18, step * 0.7, step - pixel))
     const focus = data[current]
     const active = focus || last
     const closeY = y(active.c), accent = focus ? '#cfd7e5' : active.color
@@ -106,7 +131,8 @@ export function drawChart(el, bars, period = 60) {
     ctx.fillStyle = '#141820'
     ctx.fillRect(0, 0, width, height)
 
-    const rows = high === low ? 0 : 4
+    // A cash ETF may fluctuate by just one tick in the entire window.
+    const rows = Math.min(4, Math.round((high - low) * 10 ** digits))
     for (let i = 0; i <= rows; i++) {
       const p = high - (high - low) * i / (rows || 1)
       const py = y(p)
@@ -121,8 +147,8 @@ export function drawChart(el, bars, period = 60) {
       if (i && i < dates - 1) line(px, top, px, bottom, grid, [3, 4])
       if (focus && Math.abs(px - x(current)) < 78) continue
       const text = data[index].day.slice(year ? 2 : 5).replaceAll('-', '/')
-      label(text, i === 0 ? left : i === dates - 1 ? right : px, bottom + 14, colors.axis,
-        i === 0 ? 'left' : i === dates - 1 ? 'right' : 'center', tick)
+      const align = dates === 1 ? 'center' : i === 0 ? 'left' : i === dates - 1 ? 'right' : 'center'
+      label(text, align === 'left' ? left : align === 'right' ? right : px, bottom + 14, colors.axis, align, tick)
     }
     line(left, split, right, split, grid)
     line(left, bottom, right, bottom, grid)
@@ -143,10 +169,10 @@ export function drawChart(el, bars, period = 60) {
     averages.forEach(([, color], k) => {
       const points = []
       data.forEach((d, i) => { if (d.ma[k] != null) points.push([x(i), y(d.ma[k])]) })
-      curve(ctx, points, step, color)
+      if (points.length > 1) curve(ctx, points, step, color)
     })
 
-    if (!focus) {
+    if (!focus && data[maxIndex].h !== data[minIndex].l) {
       for (const [i, p, direction] of [[maxIndex, data[maxIndex].h, -1], [minIndex, data[minIndex].l, 1]]) {
         const px = x(i), py = y(p), side = px < right / 2 ? 1 : -1
         const ty = py + direction * 9

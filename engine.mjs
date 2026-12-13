@@ -85,15 +85,40 @@ export function analyze(stock) {
   }
 }
 
+// Keep every exchange-listed ETF visible. Missing history never substitutes
+// a shorter price range for the strategy's 250 trading days.
+export function fundSummary({code, name, exchange}, bars, asOf, source) {
+  const count = bars.length
+  const last = bars.at(-1)
+  const date = last?.[0] ?? null
+  const status = !count ? 'missing' : date !== asOf ? 'outdated' : count < windowSize ? 'short' : 'ready'
+  const average = n => count < n ? null : bars.slice(-n).reduce((sum,b) => sum + b[2],0) / n
+  const stats = status === 'ready' ? analyze({code, name, bars}) : {
+    code, name, date, close: last?.[2] ?? null,
+    change: count >= 2 ? (last[2] / bars.at(-2)[2] - 1) * 100 : null,
+    ma5: average(5), ma10: average(10), ma20: average(20),
+    streak: null, high: null, low: null, drop: null, position: null, volume: null, volumeDate: null,
+  }
+  return {
+    ...stats, type: 'etf', exchange, source, count, status, floatShares: null, isST: false,
+    lastVolume: date===asOf ? last?.[5] ?? 0 : 0,
+    spark: bars.slice(-20).map(b => b[2]),
+  }
+}
+
 export function check(stats, settings = defaults) {
   const s = { ...defaults, ...settings }
+  const fund = stats.type === 'etf'
+  if (fund && stats.status !== 'ready') {
+    return {trend:false, drop:false, position:false, volume:false, cap:true, st:true, pass:false}
+  }
   const conditions = {
     trend: stats.streak >= 1 && stats.streak <= s.days,
     drop: stats.drop >= s.drop,
     position: stats.position < s.position,
     volume: stats.volume > s.volume,
-    cap: s.cap == null || (stats.floatShares > 0 && stats.floatShares < s.cap),
-    st: !s.excludeST || !stats.isST,
+    cap: fund || s.cap == null || (stats.floatShares > 0 && stats.floatShares < s.cap),
+    st: fund || !s.excludeST || !stats.isST,
   }
   return { ...conditions, pass: Object.values(conditions).every(Boolean) }
 }

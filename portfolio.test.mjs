@@ -178,6 +178,28 @@ function mockRepository(respond) {
   return { repo: repository(client, account.id), requests }
 }
 
+test('沪深 ETF 自选可从本机合并到云端，按账户保留加入时的三位收盘价', async () => {
+  const { p, storage } = setup({ stars: ['159915', '510300', '590000', 510300] })
+  assert.deepEqual([...p.records.keys()], ['159915', '510300'])
+  const etf = entry('510300', { added_price: 4.067, added_on: '2026-12-11', note: '跟踪指数' })
+  assert.equal(await p.saveItem(etf), true)
+  assert.deepEqual(guestData(storage).records.get(etf.code), etf)
+  const rows = []
+  const { repo, requests } = mockRepository(({ table, method, body }) => {
+    if (table !== 'watchlist') return []
+    if (method === 'GET') return rows
+    rows.push(...body)
+    return []
+  })
+  await p.identify(account, repo)
+  assert.equal(await p.merge(true, false), true)
+  assert.deepEqual(requests.find(req => req.method === 'POST').body,
+    [entry('159915'), etf].map(item => ({ ...item, user_id: account.id })))
+  assert.equal(p.records.get(etf.code).added_price, 4.067)
+  assert.equal(p.records.get(etf.code).note, etf.note)
+  assert.throws(() => entry('590000'), /代码/)
+})
+
 test('编辑和删除都用旧版本校验，冲突不会覆盖数据或在网址中带上备注', async () => {
   const { p, messages, data, initial } = setup()
   const { repo, requests } = mockRepository(({ method, table }) =>

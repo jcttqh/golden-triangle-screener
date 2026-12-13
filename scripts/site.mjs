@@ -5,7 +5,7 @@ const url=(process.env.SUPABASE_URL||'').trim().replace(/\/$/,'')
 const key=(process.env.SUPABASE_PUBLISHABLE_KEY||'').trim()
 const out='_site'
 await mkdir(out,{recursive:true})
-const files=['styles.css','watch.css','app.mjs','account.mjs','portfolio.mjs','watch.mjs','chart.mjs','engine.mjs','icons.mjs','quotes.mjs','table.mjs','logo.svg','QlibData-LICENSE.txt']
+const files=['styles.css','watch.css','app.mjs','account.mjs','portfolio.mjs','watch.mjs','chart.mjs','engine.mjs','icons.mjs','quotes.mjs','table.mjs','symbols.mjs','logo.svg','QlibData-LICENSE.txt']
 for(const path of files)await copyFile(path,out+'/'+path)
 let html=await readFile('index.html','utf8')
 if(url||key){

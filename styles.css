@@ -341,3 +341,38 @@ textarea{height:112px;resize:vertical;border-style:solid}
 .emailDivider::before,.emailDivider::after{content:"";flex:1;height:1px;background:var(--line)}
 .mailNotice{border-radius:8px;padding:10px 12px;background:#ffca6910;color:#f2ce91}
 #authForm .outline{font-weight:600;font-size:15px;background:var(--weak)}
+
+/* ETF tags, long exchange names and prices with three decimal places */
+#coverage{font-size:13px;margin:-5px 0 14px;color:var(--muted);white-space:normal;text-align:left}
+#coverage svg{color:var(--gold);width:16px}
+#etfHelp{margin:12px 0 16px;padding:12px 0;font-size:13px;line-height:1.8;color:var(--muted)}
+.ticker small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fundDetail .quoteTop{flex-wrap:wrap;gap:6px 16px}
+.fundDetail .stockName{min-width:0;max-width:100%}
+.fundDetail .stockName h2{min-width:0;overflow-wrap:anywhere;white-space:normal;line-height:1.3}
+.fundDetail .price{white-space:nowrap}
+.fundDetail .sourceHint{margin-top:4px;text-align:left;white-space:normal}
+@media(max-width:1120px){
+ .bar{gap:30px}nav{gap:22px}
+}
+@media(max-width:800px){
+ .bar{gap:0}
+ #coverage{font-size:12px;margin:0 0 12px;gap:5px}
+ .fundDetail .stockName{width:100%}
+ .fundDetail .stockName h2{max-width:none;overflow:visible;font-size:17px}
+ .fundDetail .price{order:initial;width:auto}
+ .fundDetail .status{display:flex}
+ .fundDetail #period{position:static}
+ .fundDetail .chartMenu{gap:4px 8px}
+ .fundDetail #legend{gap:12px}
+ #suggest .ticker{min-width:0}
+}
+@media(max-width:390px){
+ nav{gap:15px}
+ .fundDetail #legend{font-size:11px;gap:10px}
+ .resultsHead{padding-inline:9px}
+}
+@media(max-width:350px){
+ nav{gap:11px}nav button{gap:4px;font-size:13px}
+ #coverage{font-size:11px}
+}

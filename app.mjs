@@ -1,17 +1,22 @@
-import { analyze, check, defaults, formula } from './engine.mjs'
-import { fetchStock, fetchEastmoney } from './quotes.mjs?v=2'
-import { parseTable, toCSV } from './table.mjs'
-import { drawChart } from './chart.mjs'
+import { analyze, check, defaults, formula, fundSummary } from './engine.mjs?v=4'
+import { exchangeOf, isETFCode, isSecurityCode } from './symbols.mjs'
+import { fetchStock, fetchEastmoney } from './quotes.mjs?v=4'
+import { parseTable, toCSV } from './table.mjs?v=4'
+import { drawChart, syncPeriods } from './chart.mjs?v=4'
 import { icon } from './icons.mjs'
-import { Portfolio, entry, prefix, guestData } from './portfolio.mjs'
-import { accountUI } from './account.mjs'
-import { watchRow, watchEditor, watchToolbar, watchChange } from './watch.mjs'
+import { Portfolio, entry, prefix, guestData } from './portfolio.mjs?v=4'
+import { accountUI } from './account.mjs?v=4'
+import { watchRow, watchEditor, watchToolbar, watchChange } from './watch.mjs?v=4'
 
 const $ = id => document.getElementById(id)
 const all = selector => [...document.querySelectorAll(selector)]
 const esc = val => String(val ?? '').replace(/[&<>"']/g, v => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[v]))
 const num = (v, digits = 2) => Number.isFinite(v) ? v.toFixed(digits) : '—'
-const percent = n => (n > 0 ? '+' : '') + num(n) + '%'
+const percent = n => Number.isFinite(n) ? (n > 0 ? '+' : '') + num(n) + '%' : '—'
+const isFund = s => s.type==='etf'
+const price = (s,key='close') => num(s[key],isFund(s)?3:2)
+const canScreen = s => !isFund(s) || s.status==='ready'
+const statusLabel = s => ({short:'历史不足',outdated:'缺当日行情',missing:'暂无行情'})[s.status]
 const color = n => n > 0 ? 'up' : n < 0 ? 'down' : 'flat'
 const mobile = matchMedia('(max-width: 800px)')
 const params = [
@@ -20,17 +25,21 @@ const params = [
   ['position','区间位置','近 250 日高低区间','<','%',1,100,5],
   ['volume','放量倍数','近 3 日内超过 5 日均量','>','倍',0.1,5,0.1],
 ]
-const columns = [['code','股票'],['close','收盘价'],['change','涨跌幅'],['spark','20 日走势'],['streak','多头天数'],['drop','距高点跌幅'],['position','区间位置'],['volume','放量倍数']]
+const columns = [['code','名称'],['close','收盘价'],['change','涨跌幅'],['spark','20 日走势'],['streak','多头天数'],['drop','距高点跌幅'],['position','区间位置'],['volume','放量倍数']]
 const scopes = {
-  all:['沪深 A 股',/./], sh:['沪市主板',/^60/],sz:['深市主板',/^00/],
+  all:['沪深 A 股',/^(00|30|60|68)/], sh:['沪市主板',/^60/],sz:['深市主板',/^00/],
   gem:['创业板',/^30/],star:['科创板',/^68/],
+  etf:['沪深 ETF',/^[15]/], etfSh:['沪市 ETF',/^5/], etfSz:['深市 ETF',/^1/],
 }
 let storage
 try{storage=window.localStorage}catch{}
 const portfolio=new Portfolio(storage,toast,portfolioChanged)
 const account=accountUI(portfolio,{modal,toast})
 let stars=portfolio.records,settings=portfolio.filters,group=null
-let snapshot, dataset, selected, period=60, scope='all', view='matches', page=1
+const openETF = new URL(location.href).searchParams.get('market')==='etf'
+let snapshot, dataset, selected, period=60, scope=openETF?'etf':'all', view=openETF?'all':'matches', page=1
+const fundScope = () => scope.startsWith('etf')
+const allLabel = () => fundScope()?'全部 ETF':'全部股票'
 let filtered=[], candidates=[], sortBy='streak', direction=1
 let chartCleanup, chartRequest, toastTimer, liveRequest, activeBars, detailSource=''
 const cache = new Map()
@@ -72,11 +81,12 @@ function populate(s) {
   $('excludeST').checked=s.excludeST
   $('useCap').checked=s.cap!=null
   $('cap').value=s.cap??100
-  $('cap').disabled=s.cap==null
+  $('cap').disabled=fundScope() || s.cap==null
 }
 function formValues() {
   return {...Object.fromEntries(params.map(([k])=>[k, +$(k).value])),
-    excludeST:$('excludeST').checked,cap:$('useCap').checked?+$('cap').value:null}
+    excludeST:fundScope()?settings.excludeST:$('excludeST').checked,
+    cap:fundScope()?settings.cap:$('useCap').checked?+$('cap').value:null}
 }
 populate(settings)
 $('useCap').onchange=()=> $('cap').disabled=!$('useCap').checked
@@ -98,23 +108,32 @@ mobile.onchange=()=>{ if($('drawer').open)$('drawer').close() }
 $('filterForm').onsubmit=async e=>{
   e.preventDefault()
   if(!dataset) return formError('请先载入或导入日线')
-  if($('useCap').checked && !dataset.items.some(x=>x.floatShares>0))return toast('此数据集没有流通股本，请关闭此限制或重新导入')
+  if(!fundScope() && $('useCap').checked && !dataset.items.some(x=>x.floatShares>0))return toast('此数据集没有流通股本，请关闭此限制或重新导入')
   if(!await portfolio.saveFilters(formValues()))return formError('筛选参数未保存，请检查账户同步状态或本机存储后重试。')
   $('drawer').close()
   switchView('matches', true)
-  toast('已筛选 '+pool().length.toLocaleString()+' 只，符合条件 '+filtered.length+' 只')
+  toast('已筛选 '+pool().filter(canScreen).length.toLocaleString()+' 只，符合条件 '+filtered.length+' 只')
 }
 
 const pool = () => dataset?.items.filter(s=> scopes[scope][1].test(s.code)) || []
 function updateSource() {
-  const n=pool().length
+  const current=pool(), n=current.length
+  $('extras').hidden=fundScope()
+  $('cap').disabled=fundScope() || !$('useCap').checked
+  $('etfHelp').hidden=!fundScope()
+  $('coverage').hidden=!fundScope() || view==='stars' || !dataset
+  if(!$('coverage').hidden){
+    const ready=current.filter(canScreen).length
+    const cached=dataset.etf?.fallback?' · 沿用 '+dataset.etf.listDate+' 清单':''
+    $('coverage').innerHTML=icon('info')+'共 '+n.toLocaleString()+' 只 · '+ready.toLocaleString()+' 只可筛选'+(n>ready?' · '+(n-ready)+' 只行情不足':'')+cached
+  }
   $('scopeName').textContent=dataset?.local && scope==='all'?'导入数据':scopes[scope][0]
   $('date').textContent=dataset?.date ? dataset.date+(dataset.local?' 导入':' 收盘'):'暂缺行情'
   $('universe').textContent=n.toLocaleString()+' 只'
   $('starCount').textContent=stars.size||''
   $('starCount').hidden=!stars.size
   $('notice').hidden=!dataset?.local
-  if(!dataset?.local && settings.cap!=null && !dataset?.items.some(s=>s.floatShares>0)) {
+  if(!fundScope() && !dataset?.local && settings.cap!=null && !dataset?.items.some(s=>s.floatShares>0)) {
     $('notice').hidden=false
     $('notice').textContent='本期缺少流通股本，已保留你的股本限制。可关闭该条件或导入日线。'
   }
@@ -124,12 +143,13 @@ function updateSource() {
 function switchView(next,resetDetail=false) {
   view=next; page=1
   updateSource()
-  $('mainTab').classList.toggle('active',view!=='stars')
-  $('starTab').classList.toggle('active',view==='stars')
-  $('mainTab').setAttribute('aria-pressed',view!=='stars')
-  $('starTab').setAttribute('aria-pressed',view==='stars')
-  $('resultLabel').textContent=view==='stars'?'我的自选':view==='all'?'全部股票':'筛选结果'
-  $('viewAll').textContent=view==='matches'?'全部股票':'返回筛选'
+  const activeTab=view==='stars'?'starTab':fundScope()?'etfTab':'mainTab'
+  for (const id of ['mainTab','etfTab','starTab']){
+    $(id).classList.toggle('active',id===activeTab)
+    $(id).setAttribute('aria-pressed',id===activeTab)
+  }
+  $('resultLabel').textContent=view==='stars'?'我的自选':view==='all'?allLabel():'筛选结果'
+  $('viewAll').textContent=view==='matches'?allLabel():view==='all'?'筛选结果':'返回筛选'
   $('viewAll').setAttribute('aria-pressed',view==='all')
   const current=pool()
   candidates=current.filter(s=>check(s,settings).pass)
@@ -141,14 +161,28 @@ function switchView(next,resetDetail=false) {
   else if(resetDetail && !filtered.length) clearDetail()
   else if(selected)quoteInfo()
 }
-$('mainTab').onclick=()=>switchView('matches',true)
+function changeScope(next,resetDetail=true) {
+  scope=next
+  if(!dataset?.local){
+    const url=new URL(location.href)
+    if(fundScope())url.searchParams.set('market','etf')
+    else url.searchParams.delete('market')
+    history.replaceState(history.state,'',url)
+  }
+  populate(settings)
+  switchView(fundScope()?'all':'matches',resetDetail)
+}
+$('mainTab').onclick=()=>changeScope(fundScope()?'all':scope)
+$('etfTab').onclick=()=>changeScope('etf')
 $('starTab').onclick=()=>{group=null;switchView('stars',true)}
 $('viewAll').onclick=()=>switchView(view==='matches'?'all':'matches',true)
 function sortList() {
   const key=sortBy
   filtered.sort((a,b)=>{
     if(key==='code')return direction*a.code.localeCompare(b.code)
-    return direction*(a[key]-b[key]) || Number(a.isST)-Number(b.isST) || Number(!!a.gap)-Number(!!b.gap) || a.code.localeCompare(b.code)
+    if((a[key]==null)!==(b[key]==null))return a[key]==null?1:-1
+    const byVolume = view!=='stars' && fundScope() ? b.lastVolume - a.lastVolume : 0
+    return direction*(a[key]-b[key]) || byVolume || Number(a.isST)-Number(b.isST) || Number(!!a.gap)-Number(!!b.gap) || a.code.localeCompare(b.code)
   })
 }
 function sort(key,dir) {
@@ -258,12 +292,13 @@ $('missingQuotes').onclick=e=>{
 }
 function spark(s) {
   const a=s.spark
+  if(a.length<2)return '—'
   const low=Math.min(...a),diff=Math.max(...a)-low
   const points=a.map((v,i)=>(i*96/(a.length-1)).toFixed(1)+','+(diff?27-24*(v-low)/diff:15).toFixed(1)).join(' ')
   return `<svg class="spark ${color(a.at(-1)-a[0])}" viewBox="0 0 96 30" aria-hidden="true"><polyline points="${points}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/></svg>`
 }
 function ticker(s) {
-  return `<span class="ticker"><strong>${esc(s.name||s.code)}</strong><small>${s.code.startsWith('6')?'沪':'深'} ${s.code}${s.gap?'<em title="历史价格跳变，请复核">!</em>':''}</small></span>`
+  return `<span class="ticker"><strong title="${esc(s.name)}">${esc(s.name||s.code)}</strong><small>${exchangeOf(s.code)==='sh'?'沪':'深'} ${s.code}${canScreen(s)?'':' · '+statusLabel(s)}${s.gap?'<em title="历史价格跳变，请复核">!</em>':''}</small></span>`
 }
 function renderList() {
   watchControls()
@@ -277,17 +312,17 @@ function renderList() {
     $('prev').onclick=()=>move(-1);$('next').onclick=()=>move(1)
   }
   if(!rows.length){
-    $('list').innerHTML=`<div class="empty">${view==='stars'?(stars.size?'当前分组暂无可用行情。':'点击股票旁的星标加入自选。'):'可调整筛选条件，或切换至全部股票逐一检查。'}</div>`
+    $('list').innerHTML=`<div class="empty">${view==='stars'?(stars.size?'当前分组暂无可用行情。':'点击股票或 ETF 旁的星标加入自选。'):'可调整筛选条件，或切换至'+allLabel()+'逐一检查。'}</div>`
     return
   }
   const headers = columns.map(([key,title])=>`<div class="${key}">${key==='spark'?title:`<button data-key="${key}" class="${key===sortBy?'sorted':''}">${title}${key===sortBy?(direction===1?' ↑':' ↓'):icon('chevrons')}</button>`}</div>`).join('')
   $('list').innerHTML=`<div class="line titles"><div></div>${headers}<div></div></div>`+rows.map(s=>`
     <div class="line row ${selected?.code===s.code?'chosen':''}" data-code="${s.code}">
       ${favorite(s)}<button class="name" aria-label="查看 ${esc(s.name)} ${s.code} 日线">${ticker(s)}</button>
-      <div class="close">${num(s.close)}</div><div class="change ${color(s.change)}">${percent(s.change)}</div>
-      <div class="spark">${spark(s)}</div><div class="streak">${s.streak+' 天'}</div>
-      <div class="drop">${num(s.drop)}%</div><div class="position">${num(s.position)}%</div>
-      <div class="volume">${num(s.volume)}×</div><div class="arrow">${icon('arrow')}</div>
+      <div class="close">${price(s)}</div><div class="change ${color(s.change)}">${percent(s.change)}</div>
+      <div class="spark">${spark(s)}</div><div class="streak">${s.streak==null?'—':s.streak+' 天'}</div>
+      <div class="drop">${values(s)[1]}</div><div class="position">${values(s)[2]}</div>
+      <div class="volume">${values(s)[3]}</div><div class="arrow">${icon('arrow')}</div>
       ${view==='stars'?watchRow(stars.get(s.code),s):''}
     </div>`).join('')
 }
@@ -301,17 +336,22 @@ $('list').onclick=e=>{
 }
 
 function clearDetail() {
+  $('detail').classList.remove('fundDetail')
   selected=null; activeBars=null;chartRequest?.abort();chartCleanup?.()
   $('chart').innerHTML='';$('metrics').innerHTML=''
   document.querySelector('.chartMenu').hidden=true
-  $('quote').innerHTML=`<div class="placeholder">${icon(view==='stars'?'star':'scan')}<b>${view==='stars'?'当前股票池暂无自选':'当前条件下没有匹配的股票'}</b><button class="outline" id="browse">浏览全部股票</button></div>`
+  $('quote').innerHTML=`<div class="placeholder">${icon(view==='stars'?'star':'scan')}<b>${view==='stars'?'当前暂无可显示的自选':'当前条件下没有匹配的'+(fundScope()?' ETF':'股票')}</b><button class="outline" id="browse">浏览${allLabel()}</button></div>`
   $('browse').onclick=()=>switchView('all',true)
 }
 function values(s){
+  if(!canScreen(s))return ['—','—','—','—']
   return [s.streak?'连续 '+s.streak+' 天':'未形成',num(s.drop)+'%',num(s.position)+'%',num(s.volume)+'×']
 }
 function sourceWarning(s) {
   if (detailSource) return detailSource + ' · 返回'
+  if (s.status==='short') return '仅有 '+s.count+' 根日线，满 250 根后参与筛选'
+  if (s.status==='outdated') return '最近成交日 '+s.date+'，未参与本期筛选'
+  if (s.status==='missing') return '暂无成交日线，可先加入自选'
   if (s.gap) return '历史价格有异常跳变，点此复核'
   return ''
 }
@@ -321,11 +361,11 @@ function quoteInfo() {
   const hint = sourceWarning(s)
   $('quote').innerHTML=`<div class="quoteTop">
     <div class="stockName"><h2>${esc(s.name||s.code)}</h2><span class="tickerCode">${s.code}</span>${favorite(s)}</div>
-    <div class="price ${color(s.change)}">${num(s.close)} <span>${percent(s.change)}</span></div>
-    <span class="status ${flags.pass?'passed':''}">${icon(flags.pass?'check':'minus')}${flags.pass?'符合条件':'未通过'}</span>
+    <div class="price ${color(s.change)}">${price(s)} <span>${percent(s.change)}</span></div>
+    <span class="status ${flags.pass?'passed':''}">${icon(flags.pass?'check':'minus')}${statusLabel(s)||(flags.pass?'符合条件':'未通过')}</span>
     </div>${hint?'<button class="sourceHint" id="review">'+esc(hint)+'</button>':''}`
-  $('legend').innerHTML=[5,10,20].map(n=>`<span>MA${n} <b>${num(s['ma'+n])}</b></span>`).join('')
-  $('metrics').innerHTML=['trend','drop','position','volume'].map((k,i)=>`<button data-why="${i}" class="${flags[k]?'ok':'miss'}"><span><i>${icon(flags[k]?'check':'close')}</i>${params[i][1]}</span><b>${values(s)[i]}</b></button>`).join('')
+  $('legend').innerHTML=[5,10,20].map(n=>`<span>MA${n} <b>${price(s,'ma'+n)}</b></span>`).join('')
+  $('metrics').innerHTML=!canScreen(s)?'':['trend','drop','position','volume'].map((k,i)=>`<button data-why="${i}" class="${flags[k]?'ok':'miss'}"><span><i>${icon(flags[k]?'check':'close')}</i>${params[i][1]}</span><b>${values(s)[i]}</b></button>`).join('')
 }
 $('quote').onclick=e=>{
   if(e.target.closest('[data-fav]'))toggleFavorite(selected.code)
@@ -338,8 +378,7 @@ $('quote').onclick=e=>{
 }
 function plot() {
   chartCleanup?.()
-  if(activeBars)chartCleanup=drawChart($('chart'),activeBars,period)
-  all('[data-n]').forEach(b=>{b.classList.toggle('active',+b.dataset.n===period);b.setAttribute('aria-pressed',+b.dataset.n===period)})
+  if(activeBars)chartCleanup=drawChart($('chart'),activeBars,syncPeriods($('period'),activeBars.length,period),selected?.type)
 }
 $('period').onclick=e=>{
   const n=+e.target.dataset.n
@@ -349,12 +388,17 @@ async function selectStock(s,scroll=false,source='') {
   if(!s)return
   chartRequest?.abort()
   const ctrl=chartRequest=new AbortController()
+  $('detail').classList.toggle('fundDetail',isFund(s))
   selected=s; detailSource=source;activeBars=null
   all('.row').forEach(r=>r.classList.toggle('chosen',r.dataset.code===s.code))
-  document.querySelector('.chartMenu').hidden=false
+  document.querySelector('.chartMenu').hidden=!s.date
   quoteInfo()
   if(scroll && ($('detail').getBoundingClientRect().top<0 || mobile.matches))$('detail').scrollIntoView({behavior:'smooth',block:'start'})
   chartCleanup?.()
+  if(!s.date){
+    $('chart').innerHTML='<div class="placeholder">'+icon('zone')+'<b>暂无成交日线</b><span>获取有效收盘数据后会显示 K 线。</span></div>'
+    return
+  }
   $('chart').innerHTML='<div class="placeholder">读取日线中…</div>'
   try {
     let bars=s.bars || cache.get(s.date+s.code)
@@ -377,7 +421,7 @@ async function selectStock(s,scroll=false,source='') {
 
 $('metrics').onclick=e=>{if(e.target.closest('button'))reason()}
 function volumeDetails() {
-  if(!activeBars)return ''
+  if(!activeBars || activeBars.length<7)return ''
   const lines=activeBars.slice(-3).map(([date,,,,,vol],i)=>{
     const end=activeBars.length-3+i
     const prev=activeBars[end-1][5]
@@ -388,56 +432,72 @@ function volumeDetails() {
   return `<details><summary>近 3 日成交量明细</summary><div class="compare volumes"><b>日期</b><b>当日量</b><b>5 日均量</b><b>倍数</b>${lines.join('')}</div><p>单位为手。↑ 表示大于前日成交量，绿色表示当天通过放量条件。</p></details>`
 }
 function quoteLink(code) {
-  const market=code.startsWith('6')?'sh':'sz'
+  const market=exchangeOf(code)
   return `<a href="https://quote.eastmoney.com/${market}${code}.html" target="_blank" rel="noopener noreferrer">打开东方财富行情页 ↗</a>`
 }
 function reason() {
   const s=selected, flags=check(s,settings)
+  if(!canScreen(s)){
+    modal('ETF 行情说明',`<h3>${esc(s.name)} · ${s.code}</h3><p>${esc(sourceWarning(s))}。</p>
+      <p>筛选使用与市场快照同日的收盘数据，且至少需要 250 根有成交的日线。缺少数据时保留自选，暂不计算信号。</p>
+      <p>${esc(s.source||'')} ${quoteLink(s.code)}</p>`)
+    return
+  }
   const checks=[
     ['多头排列','1 至 '+settings.days+' 天',flags.trend,'MA5 '+num(s.ma5,3)+'，MA10 '+num(s.ma10,3)+'，MA20 '+num(s.ma20,3)+'。连续成立首日记为 1 天，中断后重新计算。'],
     ['距高点跌幅','≥ '+settings.drop+'%',flags.drop,'250 日最高价 '+num(s.high,3)+'，收盘价 '+num(s.close,3)+'。跌幅为高点与收盘价之差除以高点。'],
     ['区间位置','< '+settings.position+'%',flags.position,'250 日最低价 '+num(s.low,3)+'，最高价 '+num(s.high,3)+'。以收盘价减去最低价，再除以高低价之差加 0.0001 的结果。'],
     ['放量倍数','> '+settings.volume+' 倍',flags.volume,s.volumeDate?'近三日中，成交量高于前一日且与 5 日均量之比最大的一天为 '+s.volumeDate+'，比值 '+num(s.volume,4)+'。':'近三日均未出现成交量高于前一日的情况。'],
   ]
-  if(settings.cap!=null) checks.push(['流通股本','< '+settings.cap+' 亿股',flags.cap,s.floatShares?num(s.floatShares,4)+' 亿股':'缺少股本数据，未入选。'])
-  if(settings.excludeST) checks.push(['排除 ST','',flags.st,s.isST?'名称含风险警示前缀。':'未检测到风险警示前缀。'])
-  modal('条件核对 · '+(s.name || s.code),`<p>${s.date} 收盘 · ${detailSource || (dataset?.local?'本机导入':'QlibData')}</p>`+
+  if(!isFund(s) && settings.cap!=null) checks.push(['流通股本','< '+settings.cap+' 亿股',flags.cap,s.floatShares?num(s.floatShares,4)+' 亿股':'缺少股本数据，未入选。'])
+  if(!isFund(s) && settings.excludeST) checks.push(['排除 ST','',flags.st,s.isST?'名称含风险警示前缀。':'未检测到风险警示前缀。'])
+  modal('条件核对 · '+(s.name || s.code),`<p>${s.date} 收盘 · ${esc(detailSource || (dataset?.local?'本机导入':s.source||'QlibData'))}${isFund(s)?' · ETF 仅核对四项技术条件':''}</p>`+
     checks.map(([title,target,ok,desc],i)=>`<div class="explain"><h3><i class="${ok?'down':'up'}">${icon(ok?'check':'close')}</i>${title} ${esc(target)}<b>${values(s)[i]||''}</b></h3><p>${desc}</p></div>`).join('')+
     volumeDetails()+
-    (!dataset?.local && !detailSource ? '<button id="verify" class="full outline">用东方财富日线复核此股</button>':'')+
+    (!dataset?.local && !detailSource ? '<button id="verify" class="full outline">用东方财富日线复核</button>':'')+
     '<p>条件按原始精度比较，界面显示值经过四舍五入。历史跳变可能来自除权或行情异常，需结合其他来源核实。'+(dataset?.local?'':quoteLink(s.code))+'</p>')
   if($('verify'))$('verify').onclick=()=>verify(s.code)
 }
 
 $('scopeBtn').onclick=()=>{
-  modal('选股范围',Object.entries(scopes).map(([k,[title,re]])=>`<button class="choice ${k===scope?'selected':''}" data-scope="${k}">${title} <small>${(dataset?.items||[]).filter(s=>re.test(s.code)).length.toLocaleString()} 只</small>${scope===k?icon('check'):''}</button>`).join('')+
-    '<p>股票范围按代码分组。切换范围后，按当前条件重新筛选。</p>')
-  all('[data-scope]').forEach(b=>b.onclick=()=>{scope=b.dataset.scope;$('modal').close();switchView('matches',true)})
+  modal('选择市场范围',Object.entries(scopes).map(([k,[title,re]])=>`<button class="choice ${k===scope?'selected':''}" data-scope="${k}">${title} <small>${(dataset?.items||[]).filter(s=>re.test(s.code)).length.toLocaleString()} 只</small>${scope===k?icon('check'):''}</button>`).join('')+
+    '<p>股票按已保存条件筛选。ETF 先显示完整清单，可切换至筛选结果。</p>')
+  all('[data-scope]').forEach(b=>b.onclick=()=>{$('modal').close();changeScope(b.dataset.scope)})
 }
-$('about').onclick=$('dateBtn').onclick=()=>{
+$('coverage').onclick=$('about').onclick=$('dateBtn').onclick=()=>{
   const d=dataset
-  modal('行情来源与范围',`<h3>${esc(d?.date || '')} · ${d?.local?'本机导入':'沪深 A 股'}</h3>
-   <p>共 ${d?.total||0} 只，纳入 ${d?.items.length||0} 只，跳过 ${d?.skipped||0} 只。仅使用有当日数据且至少有 250 根有效日线的股票。</p>
+  const f=d?.etf
+  modal('行情来源与范围',`${f?`<h3>沪深 ETF · ${f.total} 只</h3>
+   <p>${f.fallback?'本次沿用':'清单更新于'} ${f.listDate}，其中<a href="https://www.sse.com.cn/assortment/fund/list/index.shtml" target="_blank" rel="noopener">上交所</a> ${f.sh} 只、<a href="https://www.szse.cn/market/product/list/etfList/index.html" target="_blank" rel="noopener">深交所</a> ${f.sz} 只。</p>
+   <p>截至 ${d.date}，${f.ready} 只可筛选。历史不足 250 根的有 ${f.short} 只，缺当日成交 ${f.outdated} 只，暂无日线 ${f.missing} 只。这些基金均可搜索、加入自选。</p>
+   <p>ETF 列表中排序值相同时，按当日成交量从高到低显示。行情来自腾讯财经或东方财富，优先用前复权日线。腾讯只提供无事件标记的原始日线时会单独注明。价格显示三位小数。</p>`:''}
+   <h3>${esc(d?.date || '')} · ${d?.local?'本机导入':'沪深 A 股'}</h3>
+   <p>共 ${d?.total||0} 只，纳入 ${d?d.total-d.skipped:0} 只，跳过 ${d?.skipped||0} 只。${d?.local?'':'仅使用有当日数据且至少有 250 根有效日线的股票。'}</p>
    ${d?.excluded?`<p>缺少当日日线 ${d.excluded.outdated} 只，历史不足 ${d.excluded.short} 只，数据异常 ${d.excluded.invalid} 只。</p>`:''}
-   <h3>收盘快照</h3><p>沪深日线来自 <a href="https://github.com/MarkWang2021/QlibData" target="_blank" rel="noopener">QlibData</a>。名称和流通股本优先采用同日东方财富估值表，缺失时使用数据集的股票名单，股本留空。系统计划每周一至周五北京时间 21:36 检查更新，发布时间受数据源和 GitHub 构建影响。以页面日期为准。</p>
-   <h3>单股复核</h3><p>点击图表下的指标查看明细，可按代码请求东方财富前复权日线，若不可用可切换至腾讯。不同来源的除权处理、交易日和量值精度可能不同。列表中的提示符表示历史涨跌异常，点击指标复核。盘中查询可能包含未收盘日线。</p>
+   <h3>收盘快照</h3><p>沪深 A 股日线来自 <a href="https://github.com/MarkWang2021/QlibData" target="_blank" rel="noopener">QlibData</a>。名称和流通股本优先采用同日东方财富估值表，缺失时使用数据集的股票名单，股本留空。系统计划每周一至周五北京时间 21:36 检查更新，发布时间受数据源和 GitHub 构建影响。以页面日期为准。</p>
+   <h3>行情复核</h3><p>点击图表下的指标查看明细，可按代码请求东方财富前复权日线，若不可用可切换至腾讯。不同来源的除权处理、交易日和量值精度可能不同。列表中的提示符表示历史涨跌异常，点击指标复核。盘中查询可能包含未收盘日线。</p>
    <p>游客自选和筛选参数保存在当前浏览器。登录后，账户的自选代码、加入时行情、分组、备注和已应用的筛选参数保存到 Supabase。导入文件仅在本机处理。主动复核时，代码会发送给所选行情来源。</p>`)
 }
 $('guideBtn').onclick=()=>{
+  const currentFormula=formula(fundScope()?{...settings,cap:null,excludeST:false}:settings)
   modal('策略说明',`<p>依据三胎老爸的<a href="https://mp.weixin.qq.com/s/voCJXFwpmOB6bBpjqX2GvA" target="_blank" rel="noopener">《底部金三角选股器（实战版）》</a>。以下四条须同时满足，数值为当前已应用的条件。</p>
   <h3>01　多头排列 ≤ ${settings.days} 天</h3><p>收盘价的 5 日均线高于 10 日均线，且 10 日均线高于 20 日均线。首日记为第 1 天，只看当日新形成请设为 1 天。</p>
   <h3>02　距高点跌幅 ≥ ${settings.drop}%</h3><p>以近 250 个交易日的最高价为基准，比较收盘价从该高点回落的幅度。</p>
   <h3>03　区间位置 &lt; ${settings.position}%</h3><p>（收盘价 − 250 日最低价）÷（250 日最高价 − 250 日最低价 + 0.0001）× 100%。</p>
   <h3>04　放量倍数 &gt; ${settings.volume} 倍</h3><p>近 3 个交易日内，至少有一天成交量高于前一日，同时超过当日 5 日均量的 ${settings.volume} 倍。均量包含当天。</p>
-  <h3>当前通达信公式</h3><pre id="formula">${esc(formula(settings))}</pre><button id="copy" class="gold full">${icon('copy')}复制公式</button>
-  <p>网页会跳过不足 250 根日线的股票。可选条件包括排除 ST 和限制流通股本。公式用于筛选候选股票，未评估公司基本面和交易风险。</p>`)
+  <h3>当前通达信公式</h3><pre id="formula">${esc(currentFormula)}</pre><button id="copy" class="gold full">${icon('copy')}复制公式</button>
+  <p>网页会跳过不足 250 根日线的品种。排除 ST 和限制流通股本仅适用于股票。公式用于筛选候选品种，未评估基本面和交易风险。</p>`)
   $('copy').onclick=async()=>{
-    try{await navigator.clipboard.writeText(formula(settings));$('copy').textContent='已复制'}
+    try{await navigator.clipboard.writeText(currentFormula);$('copy').textContent='已复制'}
     catch{getSelection().selectAllChildren($('formula'));$('copy').textContent='已选中，请长按公式复制'}
   }
 }
 
-function fromBars(stock) {
+function fromBars(stock,asOf=stock.bars.at(-1)[0]) {
+  if(isETFCode(stock.code)){
+    const fund={...stock, exchange:exchangeOf(stock.code)}
+    return {...fundSummary(fund,stock.bars,asOf),bars:stock.bars}
+  }
   const stats=analyze(stock)
   return {...stats, bars:stock.bars, spark:stock.bars.slice(-20).map(b=>b[2])}
 }
@@ -447,25 +507,26 @@ async function verify(code, provider='东方财富') {
   modal(provider+'日线复核','<p>正在查询 '+code+' …</p>')
   try{
     const getQuote=provider==='东方财富'?fetchEastmoney:fetchStock
-    const result=fromBars(await getQuote(code,controller.signal))
+    const quote=await getQuote(code,controller.signal)
+    const result=fromBars(quote)
     if(controller.signal.aborted || !$('modal').open)return
     const base=snapshot?.items.find(s=>s.code===code)
     const comparison=[base,result].map(s=>s?values(s):['—','—','—','—'])
     if(result.floatShares==null && base?.date===result.date)result.floatShares=base.floatShares
-    const missing=settings.cap!=null && !result.floatShares
+    const missing=!isFund(result) && settings.cap!=null && !result.floatShares
     const passed=check(result,settings).pass
-    modal((result.name||code)+' · 单股复核',`
-      <p>${provider}前复权日线截至 ${result.date}，${missing?'缺少同日流通股本，无法通过股本限制':(passed?'满足':'未满足')+'当前筛选条件'}。盘中数据可能变化。</p>
+    modal((result.name||code)+' · 行情复核',`
+      <p>${provider}${quote.raw?'原始':'前复权'}日线截至 ${result.date}，${!canScreen(result)?'日线不足 250 根，暂不参与筛选':missing?'缺少同日流通股本，无法通过股本限制':(passed?'满足':'未满足')+'当前筛选条件'}。盘中数据可能变化。</p>
       <div class="compare"><b>数据源</b><b>市场快照</b><b>${provider}</b>
       <span>交易日</span><span>${base?.date||'—'}</span><span>${result.date}</span>
       ${params.map((p,i)=>'<span>'+p[1]+'</span><span>'+comparison[0][i]+'</span><span>'+comparison[1][i]+'</span>').join('')}</div>
       <p>复核仅用于对照，筛选列表保留原数据。</p>
       <button id="showLive" class="gold full">查看${provider} K 线</button>`)
-    $('showLive').onclick=()=>{$('modal').close();selectStock(result,true,provider+'复核 · '+result.date+' · 对照')}
+    $('showLive').onclick=()=>{$('modal').close();selectStock(result,true,provider+(quote.raw?'原始日线':'')+'复核 · '+result.date+' · 对照')}
   }catch(err){
     if(!controller.signal.aborted){
       const alternate=provider==='东方财富'?'腾讯':'东方财富'
-      modal('单股复核',`<p>${esc(err.message)}</p><p>可${quoteLink(code)} 或导入日线核对，市场快照仍可使用。</p><button class="full outline" id="retryVerify">改用${alternate}复核</button>`)
+      modal('行情复核',`<p>${esc(err.message)}</p><p>可${quoteLink(code)} 或导入日线核对，市场快照仍可使用。</p><button class="full outline" id="retryVerify">改用${alternate}复核</button>`)
       $('retryVerify').onclick=()=>verify(code,alternate)
     }
   }
@@ -476,20 +537,30 @@ function hideSearch(){
   $('search').value=''
 }
 function suggest(){
-  const q=$('search').value.trim().toUpperCase()
+  const q=$('search').value.normalize('NFKC').trim().toUpperCase().replace(/\s/g,'')
   $('suggest').hidden=!q
   if(!q)return
-  const matches=dataset?.items.filter(s=>s.code.includes(q)||s.name?.normalize('NFKC').toUpperCase().replace(/\s/g,'').includes(q.replace(/\s/g,''))).slice(0,7)||[]
-  $('suggest').innerHTML=matches.map(s=>`<button data-hit="${s.code}">${ticker(s)}<span class="${color(s.change)}">${num(s.close)}</span> ${icon('arrow')}</button>`).join('')+
-    (/^(00|30|60|68)\d{4}$/.test(q)?`<button data-live="${q}">东方财富复核 ${q}${icon('upRight')}</button>`:'')
-  if(!$('suggest').children.length)$('suggest').innerHTML='<p>未找到匹配股票，可输入沪深六位代码复核。</p>'
+  const matches=dataset?.items.filter(s=>{
+    const name=s.name?.normalize('NFKC').toUpperCase().replace(/\s/g,'')||''
+    return s.code.includes(q) || (exchangeOf(s.code).toUpperCase()+s.code)===q ||
+      name.includes(q) || (isFund(s) && (q==='ETF'||name.replace('ETF','').includes(q)))
+  }).sort((a,b)=>Number(b.code===q)-Number(a.code===q) ||
+    Number(isFund(b)===fundScope())-Number(isFund(a)===fundScope())).slice(0,7)||[]
+  $('suggest').innerHTML=matches.map(s=>`<button data-hit="${s.code}">${ticker(s)}<span class="${color(s.change)}">${price(s)}</span> ${icon('arrow')}</button>`).join('')+
+    (isSecurityCode(q)?`<button data-live="${q}">东方财富复核 ${q}${icon('upRight')}</button>`:'')
+  if(!$('suggest').children.length)$('suggest').innerHTML='<p>未找到匹配的股票或 ETF，可输入沪深六位代码复核。</p>'
 }
 $('suggest').onclick=e=>{
   const b=e.target.closest('button')
   if(!b)return
   hideSearch()
   if(b.dataset.live)verify(b.dataset.live)
-  else selectStock(dataset.items.find(s=>s.code===b.dataset.hit),true)
+  else {
+    const hit=dataset.items.find(s=>s.code===b.dataset.hit)
+    if(!hit)return
+    if(view!=='stars' && !scopes[scope][1].test(hit.code))changeScope(isFund(hit)?'etf':'all',false)
+    selectStock(hit,true)
+  }
 }
 $('search').oninput=suggest
 $('search').onfocus=suggest
@@ -504,13 +575,13 @@ function download(name,text){
   setTimeout(()=>URL.revokeObjectURL(url),30000)
 }
 $('export').onclick=()=>{
-  const fields=[['date','日期'],['close','收盘'],['change','涨跌幅','%'],['streak','多头天数'],['drop','距高点跌幅','%'],['position','区间位置','%'],['volume','放量倍数'],['volumeDate','放量日期'],['floatShares','流通股本','亿股'],['match','符合条件'],['warning','历史跳变']].map(([key,label,unit])=>({key,label,unit}))
+  const fields=[['kind','品种'],['date','日期'],['close','收盘'],['change','涨跌幅','%'],['streak','多头天数'],['drop','距高点跌幅','%'],['position','区间位置','%'],['volume','放量倍数'],['volumeDate','放量日期'],['floatShares','流通股本','亿股'],['match','符合条件'],['warning','历史跳变']].map(([key,label,unit])=>({key,label,unit}))
   if(view==='stars')fields.push({key:'group_name',label:'自选分组'},{key:'note',label:'备注'},{key:'added_on',label:'加入时行情日'},{key:'added_price',label:'加入时收盘价'},{key:'since',label:'加入后涨跌',unit:'%'})
-  const records=filtered.map(s=>({code:s.code,name:s.name,values:{...s,...stars.get(s.code),since:watchChange(stars.get(s.code),s)?.toFixed(2),match:check(s,settings).pass?'是':'否',warning:s.gap?'请复核':''}}))
-  download($('resultLabel').textContent+'-'+dataset.date+'.csv',toCSV(fields,records))
+  const records=filtered.map(s=>({code:s.code,name:s.name,values:{...s,...stars.get(s.code),kind:isFund(s)?'ETF':'A 股',since:watchChange(stars.get(s.code),s)?.toFixed(2),match:!canScreen(s)?statusLabel(s):check(s,settings).pass?'是':'否',warning:s.gap?'请复核':''}}))
+  download(((fundScope()&&view==='matches')?'ETF-':'')+$('resultLabel').textContent+'-'+dataset.date+'.csv',toCSV(fields,records))
 }
 $('importBtn').onclick=()=>{
-  modal('导入日线',`<p>每只股票至少 250 个交易日，每行一根日线，推荐使用前复权数据。可导入多只，统一使用表内最新交易日筛选。</p>
+  modal('导入日线',`<p>股票和 ETF 筛选需要至少 250 根日线。每行一根日线，推荐使用前复权数据。可导入多只，统一使用表内最新交易日筛选。</p>
   <p>必填列为代码、日期、收盘、最高、最低和成交量。开盘缺失时用收盘代替。排除 ST 需提供名称，限制股本需提供流通股本。</p>
   <button id="sample" class="link">${icon('export')}下载 CSV 模板</button>
   <label class="file">${icon('upload')}<span id="fileName">选择 CSV / TSV 文件</span><input type="file" accept=".csv,.tsv,.txt,text/csv,text/plain" id="file"></label>
@@ -537,24 +608,26 @@ $('importBtn').onclick=()=>{
       if(!err.isConnected)return
       const stocks=parseTable(text)
       const date=stocks.map(s=>s.bars.at(-1)[0]).sort().at(-1)
-      const valid=stocks.filter(s=>s.bars.at(-1)[0]===date && s.bars.length>=250)
+      const valid=stocks.filter(s=>isETFCode(s.code) || (s.bars.at(-1)[0]===date && s.bars.length>=250))
+      const equities=valid.filter(s=>!isETFCode(s.code))
       if(!valid.length)throw Error('没有可用的股票，请检查最新日期和 250 个交易日的要求。')
-      if(settings.excludeST && valid.some(s=>!s.name))throw Error('当前已开启排除 ST，请提供名称列或关闭该选项。')
-      if(settings.cap!==null && valid.every(s=>!s.floatShares))throw Error('当前已限制股本，请提供流通股本或关闭该选项。')
-      dataset={items:valid.map(fromBars),date,total:stocks.length,skipped:stocks.length-valid.length,local:true}
-      scope='all';$('modal').close();switchView('matches',true)
-      toast('已导入 '+valid.length+' 只，符合 '+candidates.length+' 只')
+      if(settings.excludeST && equities.some(s=>!s.name))throw Error('当前已开启排除 ST，请提供名称列或关闭该选项。')
+      if(equities.length && settings.cap!==null && equities.every(s=>!s.floatShares))throw Error('当前已限制股本，请提供流通股本或关闭该选项。')
+      dataset={items:valid.map(s=>fromBars(s,date)),date,total:stocks.length,skipped:stocks.length-valid.length,local:true}
+      $('modal').close()
+      changeScope(equities.length?'all':'etf')
+      toast('已导入 '+valid.length+' 只，当前范围符合 '+candidates.length+' 只')
     }catch(error){err.textContent=error.message}
   }
 }
 function restore() {
   if(!snapshot)return loadMarket(true)
-  dataset=snapshot;scope='all';switchView('matches',true)
+  dataset=snapshot;changeScope(new URL(location.href).searchParams.get('market')==='etf'?'etf':'all')
 }
 async function loadMarket(manual=false){
   $('refresh').disabled=true
   try{
-    const response=await fetch('./data/market.json',{cache:'no-cache'})
+    const response=await fetch('./data/market.json?v=4',{cache:'no-cache'})
     if(!response.ok)throw Error()
     const data=await response.json()
     if(!data.items?.length || !data.date)throw Error()

@@ -25,6 +25,17 @@ test('跟踪加入自选后的收盘价变化，按百分数返回，显示时�
   assert.match(watchRow(record, { ...stock, close: 7.999999 }), /class="flat">0.00%/)
 })
 
+test('ETF 自选列表和编辑器显示三位价格，涨跌仍按两位百分数显示', () => {
+  const fund = { ...stock, code: '510300', close: 4.068 }
+  const saved = { ...record, code: fund.code, added_price: 4.067 }
+  for (const html of [watchRow(saved, fund), watchEditor(saved, fund, records)]) {
+    assert.match(html, /4\.067/)
+    assert.match(html, /\+0\.02%/)
+  }
+  assert.match(watchRow({ ...record, code: '159915', added_price: 2.3 }, null), /2\.300/)
+  assert.match(watchEditor(record, stock, records), /<b>8\.00<\/b>/)
+})
+
 test('不比较代码不匹配、缺失、过早或无效的行情，也不会为旧自选补造价格', () => {
   for (const price of [null, 0, -1, NaN, Infinity, undefined, '8']) {
     assert.equal(watchChange({ ...record, added_price: price }, stock), null)

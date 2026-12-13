@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { fetchStock, fetchUniverse, fetchEastmoney } from './quotes.mjs'
+import { exchangeOf, isETFCode, isSecurityCode, isStockCode } from './symbols.mjs'
 
 function fixture(t, ...responses) {
   const calls = []
@@ -87,4 +88,68 @@ test('复核时拒绝市场代码不一致和字段缺失',async t=>{
     {data:{code:'600519',market:1,klines:['2026-12-11,1,2,,1,5']}})
   await assert.rejects(fetchEastmoney('600519'),/匹配/)
   await assert.rejects(fetchEastmoney('600519'),/缺少/)
+})
+
+test('沪深 ETF 代码与 A 股代码分开校验，交易所匹配证券前缀', () => {
+  for (const code of ['158000', '159915', '510300', '520500', '530000', '551000', '560010', '581000']) {
+    assert.ok(isETFCode(code) && isSecurityCode(code) && !isStockCode(code))
+    assert.equal(exchangeOf(code), code.startsWith('15') ? 'sz' : 'sh')
+  }
+  for (const code of ['000001', '300001', '600519', '688001']) {
+    assert.ok(isStockCode(code) && isSecurityCode(code) && !isETFCode(code))
+    assert.equal(exchangeOf(code), code.startsWith('6') ? 'sh' : 'sz')
+  }
+  for (const code of ['51030', '5103000', '500001', '160001', '540000', '590000', '920001', null, 510300, ['510300']]) {
+    assert.equal(isSecurityCode(code), false)
+  }
+})
+
+const etfBar = ['2026-12-11', 4.06, 4.067, 4.075, 4.025, 10973909]
+const noTrading = ['2026-12-10', 0, 0, 0, 0, 0]
+test('腾讯复核沪市 ETF 只计成交日，保留三位价格和手数，不把基金份额当作股本', async t => {
+  const quote = ['1', '沪深300ETF', '510300']
+  quote[72] = '300000000'
+  const calls = fixture(t, { data: { sh510300: {
+    qfqday: [noTrading.map(String), etfBar.map(String)], qt: { sh510300: quote },
+  } } })
+  assert.deepEqual(await fetchStock('510300'), {
+    code: '510300', name: '沪深300ETF', floatShares: null, bars: [etfBar],
+  })
+  assert.equal(calls[0].url.searchParams.get('param'), 'sh510300,day,,,280,qfq')
+})
+
+test('腾讯 ETF 拒绝身份未核实的原始日线、无成交和价量异常的数据', async t => {
+  const response = rows => ({ data: { sz159915: { qfqday: rows, day: [day] } } })
+  const calls = fixture(t, response([]), response([noTrading]), response([etfBar, etfBar]),
+    response([['2026-12-11', 4, 4, 3, 3, 1]]))
+  await assert.rejects(fetchStock('159915'), /前复权/)
+  await assert.rejects(fetchStock('159915'), /成交/)
+  await assert.rejects(fetchStock('159915'), /异常/)
+  await assert.rejects(fetchStock('159915'), /异常/)
+  assert.equal(calls[0].url.searchParams.get('param'), 'sz159915,day,,,280,qfq')
+})
+
+test('东方财富复核沪深 ETF 按交易所请求前复权日线，允许只有一根有效日线', async t => {
+  const response = (code, market, rows) => ({ data: { code, market, klines: rows.map(r => r.join(',')) } })
+  const calls = fixture(t, response('159915', 0, [noTrading, etfBar]), response('510300', 1, [etfBar]),
+    response('510300', 0, [etfBar]), response('159915', 0, [noTrading]))
+  for (const [code, market] of [['159915', 0], ['510300', 1]]) {
+    const result = await fetchEastmoney(code)
+    assert.deepEqual(result.bars, [etfBar])
+    assert.equal(result.floatShares, null)
+    assert.equal(calls.at(-1).url.searchParams.get('secid'), market + '.' + code)
+    assert.equal(calls.at(-1).url.searchParams.get('fqt'), '1')
+  }
+  await assert.rejects(fetchEastmoney('510300'), /匹配/)
+  await assert.rejects(fetchEastmoney('159915'), /成交/)
+})
+
+test('腾讯 ETF 无复权事件标记且行情代码正确时按原始日线标注',async t=>{
+  const entry = {day:[etfBar],qt:{sh510300:['1','沪深300ETF','510300']}}
+  fixture(t,{data:{sh510300:entry}},
+    {data:{sh510300:{...entry,day:[[...etfBar,{event:'dividend'}]]}}})
+  const result=await fetchStock('510300')
+  assert.equal(result.raw,true)
+  assert.deepEqual(result.bars,[etfBar])
+  await assert.rejects(fetchStock('510300'),/前复权/)
 })

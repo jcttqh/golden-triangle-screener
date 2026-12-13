@@ -1,3 +1,5 @@
+import { isETFCode } from './symbols.mjs'
+
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 })[char])
@@ -9,6 +11,8 @@ function validDate(value) {
 }
 
 const validPrice = value => Number.isFinite(value) && value > 0
+const addedPrice = (record, stock) => validPrice(record.added_price)
+  ? record.added_price.toFixed(isETFCode(record.code || stock?.code) ? 3 : 2) : '—'
 
 export function watchChange(record, stock) {
   if (!validDate(record?.added_on) || !validDate(stock?.date) || stock.date < record.added_on ||
@@ -53,7 +57,7 @@ export function watchToolbar(records, group = null) {
 export function watchRow(record, stock) {
   const code = record.code || stock?.code
   const date = validDate(record.added_on) ? record.added_on : '日期未知'
-  const price = validPrice(record.added_price) ? record.added_price.toFixed(2) : '—'
+  const price = addedPrice(record, stock)
   const reference = date === '日期未知' && price === '—' ? '暂无加入行情' : `${date} · ${price}`
   return `<div class="watchRow">
     <span class="watchTag" title="${esc(record.group_name)}">${esc(record.group_name || '未分组')}</span>
@@ -69,7 +73,7 @@ export function watchEditor(record, stock, records) {
   const groups = new Set(['重点观察', '短线关注', '中线关注', ...groupCounts(records).keys()])
   groups.delete('')
   const date = validDate(record.added_on) ? record.added_on : '—'
-  const price = validPrice(record.added_price) ? record.added_price.toFixed(2) : '—'
+  const price = addedPrice(record, stock)
   return `<form id="watchForm">
     <h3>${esc(stock?.name)} <small>${esc(record.code)}</small></h3>
     <div class="watchStats">
@@ -86,7 +90,7 @@ export function watchEditor(record, stock, records) {
       <button type="button" data-preset="">未分组</button>
       ${[...groups].map(name => `<button type="button" data-preset="${esc(name)}">${esc(name)}</button>`).join('')}
     </div>
-    <label for="watchNote">个股备注 <small>最多 300 字</small></label>
+    <label for="watchNote">自选备注 <small>最多 300 字</small></label>
     <textarea id="watchNote" name="note" maxlength="300" placeholder="记下关注原因或下次要核对的指标">${esc(record.note)}</textarea>
     <div id="watchError" role="alert"></div>
     <button type="submit" class="gold full">保存修改</button>

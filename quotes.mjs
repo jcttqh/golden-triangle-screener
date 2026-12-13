@@ -1,4 +1,5 @@
-const mainland = /^(00|30|60|68)\d{4}$/
+import { exchangeOf, isETFCode, isSecurityCode, isStockCode } from './symbols.mjs'
+
 const isoDay = /^\d{4}-\d{2}-\d{2}$/
 
 async function readJSON(url, signal, label) {
@@ -28,18 +29,35 @@ function toYi(raw) {
   return Number.isSafeInteger(count) && count > 0 ? count / 1e8 : null
 }
 
+function tradedETFBars(code, bars) {
+  const traded = bars.filter(bar => bar[5] !== 0)
+  if (!traded.length) throw new Error(`${code} 没有可复核的成交日线。`)
+  for (const [i, [date, open, close, high, low, volume]] of traded.entries()) {
+    if (!Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date ||
+        (i && date <= traded[i - 1][0]) || volume < 0 || low <= 0 ||
+        low > Math.min(open, close) || high < Math.max(open, close)) {
+      throw new Error(`${code} 的 ETF 日线日期或价量异常。`)
+    }
+  }
+  return traded
+}
+
 // 日线为日期、开、收、高、低、成交量（手）。除权日还会附送分红说明，忽略之。
 export async function fetchStock(code, signal) {
   code = String(code).trim()
-  if (!mainland.test(code)) throw new Error('请使用沪深 A 股的 6 位代码。')
-  const symbol = (code.startsWith('6') ? 'sh' : 'sz') + code
+  if (!isSecurityCode(code)) throw new Error('请使用沪深 A 股或 ETF 的 6 位代码。')
+  const etf = isETFCode(code)
+  const symbol = exchangeOf(code) + code
   const url = `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${symbol},day,,,280,qfq`
   const payload = await readJSON(url, signal, `${code} 日线`)
   const entry = payload?.data?.[symbol]
-  const rows = entry?.qfqday?.length ? entry.qfqday : entry?.day
   const quote = entry?.qt?.[symbol]
+  // Match the snapshot builder. Never label the provider's raw rows as adjusted.
+  const raw = etf && !entry?.qfqday?.length && quote?.[2] === code &&
+    Array.isArray(entry?.day) && entry.day.every(row => Array.isArray(row) && row.length===6)
+  const rows = raw || (!etf && !entry?.qfqday?.length) ? entry?.day : entry?.qfqday
   if (!Array.isArray(rows) || !rows.length || (quote?.[2] && quote[2] !== code)) {
-    throw new Error(`未找到 ${code} 的日线，请核对股票代码。`)
+    throw new Error(`未找到 ${code} 的${etf ? '前复权' : ''}日线，请核对证券代码。`)
   }
   // 腾讯的科创板成交量以股计，其他板块以手计。
   const factor = code.startsWith('68') ? 100 : 1
@@ -51,7 +69,8 @@ export async function fetchStock(code, signal) {
     return [row[0], +row[1], +row[2], +row[3], +row[4], +row[5] / factor]
   }).sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)
   // qt[72] 为流通股数，qt[73] 为总股数。缺失时不根据四舍五入后的市值倒推。
-  return { code, name: String(quote?.[1] || code).trim(), floatShares: toYi(quote?.[72]), bars }
+  return { code, name: String(quote?.[1] || code).trim(), floatShares: etf ? null : toYi(quote?.[72]),
+    ...(raw ? {raw:true} : {}), bars: etf ? tradedETFBars(code, bars) : bars }
 }
 
 async function valuation(query, signal) {
@@ -83,7 +102,7 @@ export async function fetchUniverse(signal) {
   for (const row of data) {
     const code = row.SECURITY_CODE
     const name = row.SECURITY_NAME_ABBR?.trim()
-    if (mainland.test(code) && name && row.TRADE_DATE?.slice(0, 10) === date) {
+    if (isStockCode(code) && name && row.TRADE_DATE?.slice(0, 10) === date) {
       stocks.set(code, { code, name, floatShares: toYi(row.FREE_SHARES_A) })
     }
   }
@@ -96,8 +115,8 @@ export async function fetchUniverse(signal) {
 
 // 东方财富独立复核。K 线接口不带流通股本，调用方只能匹配同日股本。
 export async function fetchEastmoney(code, signal) {
-  if (typeof code !== 'string' || !mainland.test(code)) throw new Error('请使用沪深 A 股的 6 位代码。')
-  const market = code.startsWith('6') ? 1 : 0
+  if (!isSecurityCode(code)) throw new Error('请使用沪深 A 股或 ETF 的 6 位代码。')
+  const market = exchangeOf(code) === 'sh' ? 1 : 0
   const url = 'https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=' + market + '.' + code +
     '&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56&klt=101&fqt=1&end=20500101&lmt=280'
   const { data } = await readJSON(url, signal, '东方财富 ' + code + ' 日线')
@@ -110,6 +129,7 @@ export async function fetchEastmoney(code, signal) {
       throw new Error('东方财富日线缺少有效价格或成交量。')
     }
     return [date, ...values.map(Number)]
-  }).filter(row => row[5] > 0)
-  return { code, name: data.name || code, floatShares: null, bars }
+  })
+  return { code, name: data.name || code, floatShares: null,
+    bars: isETFCode(code) ? tradedETFBars(code, bars) : bars.filter(row => row[5] > 0) }
 }

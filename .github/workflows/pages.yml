@@ -17,7 +17,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,6 +32,12 @@ jobs:
         env:
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
+      - name: Restore the latest complete ETF catalogue and daily series
+        uses: actions/cache@v4
+        with:
+          path: .cache/etf.json.gz
+          key: etf-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: etf-v1-
       - name: Prepare data and static assets
         run: |
           git clone --depth=1 --filter=blob:none --sparse --no-tags https://github.com/MarkWang2021/QlibData.git "$RUNNER_TEMP/QlibData-main"

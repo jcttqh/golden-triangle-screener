@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { readFile, readdir } from 'node:fs/promises'
 import test from 'node:test'
 import { PGlite } from '@electric-sql/pglite'
 import { defaults } from '../engine.mjs'
@@ -8,7 +8,9 @@ import { defaults } from '../engine.mjs'
 test('Supabase 自选和筛选参数', async t => {
   const db = new PGlite()
   t.after(() => db.close())
-  const sql = await readFile(new URL('../supabase/migrations/202612130001_watch.sql', import.meta.url), 'utf8')
+  const dir = new URL('../supabase/migrations/', import.meta.url)
+  const migrations = (await readdir(dir)).filter(f => f.endsWith('.sql')).sort()
+  const sql = (await Promise.all(migrations.map(f => readFile(new URL(f,dir),'utf8')))).join('\n')
   const a = '11111111-1111-4111-a111-111111111111'
   const b = '22222222-2222-4222-a222-222222222222'
   const other = '33333333-3333-4333-a333-333333333333'
@@ -127,6 +129,19 @@ test('Supabase 自选和筛选参数', async t => {
     }
     await become(a)
     for (const table of tables) assert.deepEqual(await rows('select user_id from ' + table), [{ user_id: a }])
+  })
+
+  await t.test('沪深 ETF 可以保存三位小数的加入价格，且仍然按用户隔离', async () => {
+    await become(a)
+    for (const code of ['510300','159915','588000','511880','520000','530000','551000','562500']) {
+      await add(a, code)
+      await rows('update watchlist set added_price = 1.234 where code = $1',code)
+    }
+    await become(b)
+    assert.deepEqual(await rows('select * from watchlist'),[])
+    await assert.rejects(add(a,'158000'), {code:'42501'})
+    await become(a)
+    assert.equal((await rows('delete from watchlist where added_price = 1.234 returning code')).length,8)
   })
 
   await t.test('代码、分组、备注、价格、日期及筛选条件校验', async () => {

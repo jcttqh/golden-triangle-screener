@@ -1,7 +1,7 @@
 import { defaults } from './engine.mjs'
+import { isSecurityCode } from './symbols.mjs'
 
 export const prefix = 'golden-triangle-v1:'
-const validCode = code => typeof code==='string' && /^(00|30|60|68)\d{4}$/.test(code)
 const between = (n,min,max)=>Number.isFinite(n) && n>=min && n<=max
 function cleanDate(value) {
   if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value)||value.startsWith('0000'))return null
@@ -15,7 +15,7 @@ export function filtersOf(f) {
   return Object.fromEntries(Object.keys(defaults).map(k=>[k,f[k]]))
 }
 export function entry(code, item={}) {
-  if(!validCode(code)) throw new Error('股票代码无效')
+  if(!isSecurityCode(code)) throw new Error('证券代码无效')
   return {code,group_name:typeof item?.group_name==='string'?item.group_name.slice(0,20):'',
     note:typeof item?.note==='string'?item.note.slice(0,300):'',
     added_on:cleanDate(item?.added_on),
@@ -27,10 +27,10 @@ export function guestData(storage) {
   const records=new Map()
   const items=read('watchlist',null)
   if(Array.isArray(items)){
-    for(const r of items)if(validCode(r?.code))records.set(r.code,entry(r.code,r))
+    for(const r of items)if(isSecurityCode(r?.code))records.set(r.code,entry(r.code,r))
   }else{
     const old=read('stars',[])
-    if(Array.isArray(old))for(const code of old)if(validCode(code))records.set(code,entry(code))
+    if(Array.isArray(old))for(const code of old)if(isSecurityCode(code))records.set(code,entry(code))
   }
   return {records,filters:filtersOf(read('settings',defaults))}
 }

@@ -1,6 +1,7 @@
 .DS_Store
 data/
 _site/
+.cache/
 node_modules/
 *.zip
 /手机扫码访问.png
