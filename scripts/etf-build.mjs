@@ -60,9 +60,9 @@ async function dailyUpdates(funds, saved, date, previous) {
 
 export async function buildETF(date, previous, charts) {
   const saved = readCache(date)
-  let list, listDate, fallback = false
+  let list, listDate, fallback = false, sources = {}
   try {
-    list = await fetchETFList()
+    list = await fetchETFList(fetch,saved.list,sources)
     listDate = new Date(Date.now()+8*3600000).toISOString().slice(0,10)
     for (const f of list) {
       if (!isETFCode(f.code) || f.exchange !== exchangeOf(f.code) || charts.has(f.code))
@@ -72,6 +72,7 @@ export async function buildETF(date, previous, charts) {
   } catch (error) {
     if (!saved.list.length) throw error
     list = saved.list
+    sources = saved.sources || {}
     listDate = saved.listDate
     fallback = true
     console.warn('::warning::使用 '+listDate+' 的 ETF 清单。'+error.message)
@@ -100,7 +101,7 @@ export async function buildETF(date, previous, charts) {
       await wait(300)
     }
   }))
-  const etf = {total:list.length,sh:0,sz:0,ready:0,short:0,outdated:0,missing:0,listDate,fallback}
+  const etf = {total:list.length,sh:0,sz:0,ready:0,short:0,outdated:0,missing:0,listDate,fallback,sources}
   const items = list.map(fund => {
     const {bars=[],source=null} = series[fund.code] || {}
     const item = fundSummary(fund,bars,date,source)
@@ -112,7 +113,7 @@ export async function buildETF(date, previous, charts) {
   console.log(date, 'ETF',etf)
   if (etf.ready+etf.short < etf.total*0.95) throw Error('ETF 同日覆盖率不足 95%，保留已发布快照。')
   mkdirSync('.cache',{recursive:true})
-  writeFileSync(cacheFile+'.tmp',gzipSync(JSON.stringify({date,list,listDate,series})))
+  writeFileSync(cacheFile+'.tmp',gzipSync(JSON.stringify({date,list,listDate,series,sources})))
   renameSync(cacheFile+'.tmp',cacheFile)
   return {items,etf}
 }

@@ -469,6 +469,7 @@ $('coverage').onclick=$('about').onclick=$('dateBtn').onclick=()=>{
   const f=d?.etf
   modal('行情来源与范围',`${f?`<h3>沪深 ETF · ${f.total} 只</h3>
    <p>${f.fallback?'本次沿用':'清单更新于'} ${f.listDate}，其中<a href="https://www.sse.com.cn/assortment/fund/list/index.shtml" target="_blank" rel="noopener">上交所</a> ${f.sh} 只、<a href="https://www.szse.cn/market/product/list/etfList/index.html" target="_blank" rel="noopener">深交所</a> ${f.sz} 只。</p>
+   ${f.sources?.sz?'<p>深市保留上次交易所清单，使用新浪财经核对代码、腾讯财经核对新增名称。更名和退市以交易所清单恢复更新为准。</p>':''}
    <p>截至 ${d.date}，${f.ready} 只可筛选。历史不足 250 根的有 ${f.short} 只，缺当日成交 ${f.outdated} 只，暂无日线 ${f.missing} 只。这些基金均可搜索、加入自选。</p>
    <p>ETF 列表中排序值相同时，按当日成交量从高到低显示。行情来自腾讯财经或东方财富，优先用前复权日线。腾讯只提供无事件标记的原始日线时会单独注明。价格显示三位小数。</p>`:''}
    <h3>${esc(d?.date || '')} · ${d?.local?'本机导入':'沪深 A 股'}</h3>
