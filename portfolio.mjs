@@ -12,7 +12,9 @@ export function filtersOf(f) {
   if(!f || !Number.isInteger(f.days) || !between(f.days,1,60) || !between(f.position,1,100)
     || !between(f.drop,0,100) || !between(f.volume,0.1,5) || typeof f.excludeST!=='boolean'
     || (f.cap!==null && !between(f.cap,0.01,100000)))return {...defaults}
-  return Object.fromEntries(Object.keys(defaults).map(k=>[k,f[k]]))
+  const filters={}
+  for(const key of Object.keys(defaults))filters[key]=f[key]
+  return filters
 }
 export function entry(code, item={}) {
   if(!isSecurityCode(code)) throw new Error('证券代码无效')
@@ -67,7 +69,7 @@ export function repository(client, userId) {
       const items=await query(last?page.gt('code',last):page)
       for(const row of items)result.set(row.code,{...entry(row.code,row),revision:row.revision})
       if(items.length<size)return result
-      last=items.at(-1).code
+      last=items[items.length-1].code
     }
   }
   return {

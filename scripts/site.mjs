@@ -1,13 +1,27 @@
 import { build } from 'esbuild'
+import { createHash } from 'node:crypto'
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 
 const url=(process.env.SUPABASE_URL||'').trim().replace(/\/$/,'')
 const key=(process.env.SUPABASE_PUBLISHABLE_KEY||'').trim()
 const out='_site'
 await mkdir(out,{recursive:true})
-const files=['styles.css','watch.css','app.mjs','account.mjs','portfolio.mjs','watch.mjs','chart.mjs','engine.mjs','icons.mjs','quotes.mjs','table.mjs','symbols.mjs','logo.svg','QlibData-LICENSE.txt']
+// Keep the module URLs for browsers with cached HTML from the previous release.
+const files=['styles.css','watch.css','app.mjs','market-loader.mjs','account.mjs','portfolio.mjs','watch.mjs','chart.mjs','engine.mjs','icons.mjs','quotes.mjs','table.mjs','symbols.mjs','logo.svg','QlibData-LICENSE.txt']
 for(const path of files)await copyFile(path,out+'/'+path)
 let html=await readFile('index.html','utf8')
+// One versioned, deferred script for the public UI. Authentication still
+// loads asynchronously and cannot block the public market snapshot.
+const bundle=await build({
+  entryPoints:['app.mjs'],bundle:true,write:false,minify:true,charset:'utf8',
+  format:'iife',target:'es2019',external:['./supabase.mjs'],supported:{'dynamic-import':true},
+})
+const code=bundle.outputFiles[0].contents
+const revision=createHash('sha256').update(code).digest('hex').slice(0,12)
+await writeFile(out+'/app.js',code)
+html=html.replace(/<script type="module" src="\.\/app\.mjs[^"]*"><\/script>/,
+  '<script defer src="./app.js?v='+revision+'"></script>')
+if(!html.includes('app.js?v='+revision))throw Error('找不到行情脚本入口')
 if(url||key){
   if(!/^https:\/\/[a-z0-9]{20}\.supabase\.co$/.test(url)||!/^sb_publishable_[a-zA-Z0-9_-]{15,}$/.test(key))
     throw Error('请同时设置项目 URL 和 sb_publishable_ 开头的公开密钥。禁止使用管理员密钥。')

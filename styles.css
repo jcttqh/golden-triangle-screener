@@ -54,6 +54,11 @@ nav button.active::after{content:"";position:absolute;height:3px;border-radius:3
 #suggest .ticker{margin-right:auto}#suggest p{padding:10px;color:var(--muted)}
 #notice{margin-bottom:14px;display:flex;gap:16px;color:var(--muted);font-size:13px}
 #notice button{color:var(--gold)}
+#bootHelp{animation:show-help 0s 8s both;font-size:13px}
+@keyframes show-help{from{visibility:hidden}to{visibility:visible}}
+#bootHelp a{display:inline;color:var(--gold);text-decoration:underline}
+#marketAlert{display:flex;align-items:center;gap:12px;justify-content:space-between;margin-bottom:14px;color:var(--muted);font-size:13px}
+#retryMarket{color:var(--gold)}
 .grid{display:grid;grid-template-columns:minmax(345px,31%) minmax(0,1fr);gap:20px}
 .panel{border-radius:16px;border:1px solid var(--line);background:var(--panel);min-width:0}
 #filterForm{padding:20px 23px 22px;display:flex;flex-direction:column;height:100%}
@@ -151,6 +156,8 @@ footer{font-size:12px;color:var(--sub);padding:22px 4px max(28px,env(safe-area-i
 footer svg{width:13px}
 dialog{color:inherit;border:1px solid #343c49;border-radius:18px;background:var(--panel);width:min(94%,505px);max-height:85vh;max-height:85dvh;padding:0;overscroll-behavior:contain}
 dialog::backdrop{background:#02050bbb;backdrop-filter:blur(4px)}
+dialog:not([open]){display:none}
+dialog.legacyDialog[open]{display:block;position:fixed;z-index:20;top:0;left:0;bottom:0;right:0;overflow:auto;margin:auto;height:fit-content;box-shadow:0 0 0 100vmax #02050bbb}
 dialog>.heading{position:sticky;top:0;padding:15px 21px;background:var(--panel);border-bottom:1px solid var(--line);z-index:3}
 dialog .heading button{width:32px}
 #modalBody{padding:20px 23px 25px}

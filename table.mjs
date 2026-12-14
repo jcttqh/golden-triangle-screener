@@ -3,7 +3,7 @@ import { exchangeOf, isETFCode, isSecurityCode } from './symbols.mjs'
 // Excel and spreadsheet apps usually put tab-separated cells on the clipboard.
 function splitTable(source) {
   const text = String(source ?? '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
-  const header = text.trimStart().split('\n', 1)[0].replace(/"(?:[^"]|"")*"/g, '')
+  const header = text.replace(/^\s+/, '').split('\n', 1)[0].replace(/"(?:[^"]|"")*"/g, '')
   const sep = ['\t', ',', '，', ';'].find(char => header.includes(char)) ?? ','
   const result = []
   let cells = [], value = '', quoted = false
@@ -31,7 +31,7 @@ function splitTable(source) {
 function readNumber(raw) {
   const s = (raw ?? '').trim().replace(/^−/, '-')
   if (!/^[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(s)) return null
-  const n = Number(s.replaceAll(',', ''))
+  const n = Number(s.replace(/,/g, ''))
   return Number.isFinite(n) ? n : null
 }
 
@@ -147,7 +147,7 @@ function csvCell(value) {
   if (typeof value === 'number') return Number.isFinite(value) ? String(value) : ''
   let s = String(value ?? '')
   if (/^(?:[\t\r\n]|\s*[=+\-@＝＋－＠])/.test(s)) s = "'" + s
-  return '"' + s.replaceAll('"', '""') + '"'
+  return '"' + s.replace(/"/g, '""') + '"'
 }
 
 export function toCSV(fields, rows) {

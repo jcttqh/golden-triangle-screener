@@ -9,7 +9,7 @@
   <meta name="referrer" content="no-referrer">
   <title>底部金三角选股器</title>
   <link rel="icon" href="./logo.svg">
-  <link rel="stylesheet" href="./styles.css?v=4">
+  <link rel="stylesheet" href="./styles.css?v=5">
   <link rel="stylesheet" href="./watch.css">
   <script type="module" src="./app.mjs?v=4"></script>
 </head>
@@ -66,7 +66,10 @@
       </form>
     </div>
     <section id="detail" class="panel" aria-label="股票及 ETF 详情">
-      <div id="quote"><div class="placeholder">正在读取收盘数据…</div></div>
+      <div id="quote"><div class="placeholder" role="status">
+        <span>正在打开选股器…</span>
+        <div id="bootHelp">如果长时间未显示行情，请<a href="">重新加载</a>或在系统浏览器中打开。</div>
+      </div></div>
       <div class="chartMenu" hidden>
         <div id="legend"></div>
         <div id="period">

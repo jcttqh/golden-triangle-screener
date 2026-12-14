@@ -89,13 +89,13 @@ export function analyze(stock) {
 // a shorter price range for the strategy's 250 trading days.
 export function fundSummary({code, name, exchange}, bars, asOf, source) {
   const count = bars.length
-  const last = bars.at(-1)
+  const last = bars[count - 1]
   const date = last?.[0] ?? null
   const status = !count ? 'missing' : date !== asOf ? 'outdated' : count < windowSize ? 'short' : 'ready'
   const average = n => count < n ? null : bars.slice(-n).reduce((sum,b) => sum + b[2],0) / n
   const stats = status === 'ready' ? analyze({code, name, bars}) : {
     code, name, date, close: last?.[2] ?? null,
-    change: count >= 2 ? (last[2] / bars.at(-2)[2] - 1) * 100 : null,
+    change: count >= 2 ? (last[2] / bars[count - 2][2] - 1) * 100 : null,
     ma5: average(5), ma10: average(10), ma20: average(20),
     streak: null, high: null, low: null, drop: null, position: null, volume: null, volumeDate: null,
   }

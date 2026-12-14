@@ -5,6 +5,8 @@ on:
   schedule:
     # 21:36 Asia/Shanghai, after the data provider's 20:00 run
     - cron: '36 13 * * 1-5'
+    # Recheck at 22:26 if the earlier schedule was delayed or missed.
+    - cron: '26 14 * * 1-5'
   workflow_dispatch:
 
 permissions:
@@ -15,7 +17,24 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  freshness:
+    runs-on: ubuntu-latest
+    outputs:
+      current: ${{ steps.check.outputs.current }}
+    steps:
+      - name: Check the actual published trading day
+        id: check
+        if: github.event_name == 'schedule'
+        run: |
+          today=$(TZ=Asia/Shanghai date +%F)
+          published=$(curl -fsSL --max-time 12 "https://jcttqh.github.io/golden-triangle-screener/data/market-date.txt?run=$GITHUB_RUN_ID" || true)
+          if [ "$published" = "$today" ]; then
+            echo 'current=true' >> "$GITHUB_OUTPUT"
+            echo "Already published $today"
+          fi
   build:
+    needs: freshness
+    if: needs.freshness.outputs.current != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:

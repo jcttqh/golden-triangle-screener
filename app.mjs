@@ -7,6 +7,7 @@ import { icon } from './icons.mjs'
 import { Portfolio, entry, prefix, guestData } from './portfolio.mjs?v=4'
 import { accountUI } from './account.mjs?v=4'
 import { watchRow, watchEditor, watchToolbar, watchChange } from './watch.mjs?v=4'
+import { getMarket, rememberMarket, readJSON } from './market-loader.mjs'
 
 const $ = id => document.getElementById(id)
 const all = selector => [...document.querySelectorAll(selector)]
@@ -44,6 +45,7 @@ let filtered=[], candidates=[], sortBy='streak', direction=1
 let chartCleanup, chartRequest, toastTimer, liveRequest, activeBars, detailSource=''
 const cache = new Map()
 const pageSize=20
+$('notice').insertAdjacentHTML('afterend','<div id="marketAlert" hidden role="status"><span id="marketWarning"></span><button id="retryMarket">重新获取</button></div>')
 all('[data-i]').forEach(el => el.outerHTML = icon(el.dataset.i))
 $('params').innerHTML = params.map(([key,title,desc,op,unit,min,max]) => `
   <div class="param">
@@ -71,6 +73,18 @@ for (const dlg of all('dialog')) dlg.onclick = e => {
   if(e.target===dlg && (e.clientX<left || e.clientX>right || e.clientY<top || e.clientY>bottom))dlg.close()
 }
 
+// Some mobile webviews have no native dialog, even though modules work.
+for (const dlg of all('dialog')) if(!dlg.showModal) {
+  dlg.classList.add('legacyDialog')
+  dlg.showModal=()=>{dlg.open=true;dlg.setAttribute('open','')}
+  dlg.close=()=>{
+    if(!dlg.open)return
+    dlg.open=false
+    dlg.removeAttribute('open')
+    dlg.dispatchEvent(new Event('close'))
+  }
+}
+
 function formError(msg) {
   $('filterError').textContent=msg
   $('filterError').hidden=false
@@ -84,7 +98,9 @@ function populate(s) {
   $('cap').disabled=fundScope() || s.cap==null
 }
 function formValues() {
-  return {...Object.fromEntries(params.map(([k])=>[k, +$(k).value])),
+  const thresholds={}
+  for(const [k] of params)thresholds[k]=+$(k).value
+  return {...thresholds,
     excludeST:fundScope()?settings.excludeST:$('excludeST').checked,
     cap:fundScope()?settings.cap:$('useCap').checked?+$('cap').value:null}
 }
@@ -92,7 +108,7 @@ populate(settings)
 $('useCap').onchange=()=> $('cap').disabled=!$('useCap').checked
 $('reset').onclick=()=>populate(defaults)
 all('[data-step]').forEach(btn=> btn.onclick=()=>{
-  const input=$(btn.dataset.id),step=params.find(([k])=>k===input.id).at(-1)
+  const input=$(btn.dataset.id),step=params.find(([k])=>k===input.id)[7]
   input.value=Math.min(+input.max,Math.max(+input.min,+((+input.value||0)+step*btn.dataset.step).toFixed(3)))
 })
 $('filterBtn').onclick=()=>{
@@ -118,6 +134,7 @@ $('filterForm').onsubmit=async e=>{
 const pool = () => dataset?.items.filter(s=> scopes[scope][1].test(s.code)) || []
 function updateSource() {
   const current=pool(), n=current.length
+  $('marketAlert').hidden=!!dataset?.local || !$('marketWarning').textContent
   $('extras').hidden=fundScope()
   $('cap').disabled=fundScope() || !$('useCap').checked
   $('etfHelp').hidden=!fundScope()
@@ -202,7 +219,7 @@ function portfolioChanged(kind){
   if(kind==='status')return
   if(kind==='account'){
     group=null
-    $('modalBody').replaceChildren()
+    $('modalBody').textContent=''
     $('modalTitle').textContent=''
     hideSearch()
   }
@@ -295,7 +312,7 @@ function spark(s) {
   if(a.length<2)return '—'
   const low=Math.min(...a),diff=Math.max(...a)-low
   const points=a.map((v,i)=>(i*96/(a.length-1)).toFixed(1)+','+(diff?27-24*(v-low)/diff:15).toFixed(1)).join(' ')
-  return `<svg class="spark ${color(a.at(-1)-a[0])}" viewBox="0 0 96 30" aria-hidden="true"><polyline points="${points}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/></svg>`
+  return `<svg class="spark ${color(a[a.length-1]-a[0])}" viewBox="0 0 96 30" aria-hidden="true"><polyline points="${points}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/></svg>`
 }
 function ticker(s) {
   return `<span class="ticker"><strong title="${esc(s.name)}">${esc(s.name||s.code)}</strong><small>${exchangeOf(s.code)==='sh'?'沪':'深'} ${s.code}${canScreen(s)?'':' · '+statusLabel(s)}${s.gap?'<em title="历史价格跳变，请复核">!</em>':''}</small></span>`
@@ -403,17 +420,16 @@ async function selectStock(s,scroll=false,source='') {
   try {
     let bars=s.bars || cache.get(s.date+s.code)
     if(!bars){
-      const res=await fetch('./data/k/'+s.code+'.json?v='+s.date,{signal:ctrl.signal})
-      if(!res.ok)throw new Error()
-      bars=await res.json()
-      if(bars.at(-1)?.[0]!==s.date || bars.at(-1)?.[2]!==s.close)throw new Error()
+      bars=await readJSON('./data/k/'+s.code+'.json?v='+s.date,{controller:ctrl})
+      const last=bars[bars.length-1]
+      if(last?.[0]!==s.date || last?.[2]!==s.close)throw new Error()
       if(cache.size>=50)cache.delete(cache.keys().next().value)
       cache.set(s.date+s.code,bars)
     }
     if(ctrl.signal.aborted)return
     activeBars=bars;plot()
   } catch {
-    if(ctrl.signal.aborted)return
+    if(ctrl!==chartRequest || selected!==s)return
     $('chart').innerHTML='<div class="placeholder">日线读取失败，请重试或检查数据更新。<button id="retry" class="outline">重试</button></div>'
     $('retry').onclick=()=>selectStock(s,false,source)
   }
@@ -475,7 +491,7 @@ $('coverage').onclick=$('about').onclick=$('dateBtn').onclick=()=>{
    <h3>${esc(d?.date || '')} · ${d?.local?'本机导入':'沪深 A 股'}</h3>
    <p>共 ${d?.total||0} 只，纳入 ${d?d.total-d.skipped:0} 只，跳过 ${d?.skipped||0} 只。${d?.local?'':'仅使用有当日数据且至少有 250 根有效日线的股票。'}</p>
    ${d?.excluded?`<p>缺少当日日线 ${d.excluded.outdated} 只，历史不足 ${d.excluded.short} 只，数据异常 ${d.excluded.invalid} 只。</p>`:''}
-   <h3>收盘快照</h3><p>沪深 A 股日线来自 <a href="https://github.com/MarkWang2021/QlibData" target="_blank" rel="noopener">QlibData</a>。名称和流通股本优先采用同日东方财富估值表，缺失时使用数据集的股票名单，股本留空。系统计划每周一至周五北京时间 21:36 检查更新，发布时间受数据源和 GitHub 构建影响。以页面日期为准。</p>
+   <h3>收盘快照</h3><p>沪深 A 股日线来自 <a href="https://github.com/MarkWang2021/QlibData" target="_blank" rel="noopener">QlibData</a>。名称和流通股本优先采用同日东方财富估值表，缺失时使用数据集的股票名单，股本留空。系统计划每周一至周五北京时间 21:36 检查更新，22:26 复查，发布时间受数据源和 GitHub 构建影响。以页面日期为准。</p>
    <h3>行情复核</h3><p>点击图表下的指标查看明细，可按代码请求东方财富前复权日线，若不可用可切换至腾讯。不同来源的除权处理、交易日和量值精度可能不同。列表中的提示符表示历史涨跌异常，点击指标复核。盘中查询可能包含未收盘日线。</p>
    <p>游客自选和筛选参数保存在当前浏览器。登录后，账户的自选代码、加入时行情、分组、备注和已应用的筛选参数保存到 Supabase。导入文件仅在本机处理。主动复核时，代码会发送给所选行情来源。</p>`)
 }
@@ -494,7 +510,7 @@ $('guideBtn').onclick=()=>{
   }
 }
 
-function fromBars(stock,asOf=stock.bars.at(-1)[0]) {
+function fromBars(stock,asOf=stock.bars[stock.bars.length-1][0]) {
   if(isETFCode(stock.code)){
     const fund={...stock, exchange:exchangeOf(stock.code)}
     return {...fundSummary(fund,stock.bars,asOf),bars:stock.bars}
@@ -591,7 +607,7 @@ $('importBtn').onclick=()=>{
   <p>文件留在本机，刷新页面即可返回市场快照。</p>`)
   $('sample').onclick=()=>{
     const t='代码,名称,日期,开盘,收盘,最高,最低,成交量,流通股本(亿股)'
-    const rows=activeBars?activeBars.map(([d,o,c,h,l,v])=>[selected.code,'"'+(selected.name||'').replace(/^[=+\-@]/,"'$&").replaceAll('"','""')+'"',d,o,c,h,l,v,selected.floatShares].join(',')):[]
+    const rows=activeBars?activeBars.map(([d,o,c,h,l,v])=>[selected.code,'"'+(selected.name||'').replace(/^[=+\-@]/,"'$&").replace(/"/g,'""')+'"',d,o,c,h,l,v,selected.floatShares].join(',')):[]
     download('日线模板.csv','\uFEFF'+[t,...rows].join('\r\n'))
   }
   $('file').onchange=()=>{$('fileName').textContent=$('file').files[0]?.name||'选择 CSV / TSV 文件';$('paste').value=''}
@@ -608,8 +624,9 @@ $('importBtn').onclick=()=>{
       }
       if(!err.isConnected)return
       const stocks=parseTable(text)
-      const date=stocks.map(s=>s.bars.at(-1)[0]).sort().at(-1)
-      const valid=stocks.filter(s=>isETFCode(s.code) || (s.bars.at(-1)[0]===date && s.bars.length>=250))
+      const endDate=s=>s.bars[s.bars.length-1][0]
+      const date=stocks.map(endDate).sort().pop()
+      const valid=stocks.filter(s=>isETFCode(s.code) || (endDate(s)===date && s.bars.length>=250))
       const equities=valid.filter(s=>!isETFCode(s.code))
       if(!valid.length)throw Error('没有可用的股票，请检查最新日期和 250 个交易日的要求。')
       if(settings.excludeST && equities.some(s=>!s.name))throw Error('当前已开启排除 ST，请提供名称列或关闭该选项。')
@@ -626,26 +643,49 @@ function restore() {
   dataset=snapshot;changeScope(new URL(location.href).searchParams.get('market')==='etf'?'etf':'all')
 }
 async function loadMarket(manual=false){
+  if($('refresh').disabled)return
   $('refresh').disabled=true
+  $('retryMarket').disabled=true
+  const previous=dataset
+  if(!previous){
+    $('date').textContent='载入行情中'
+    $('quote').innerHTML='<div class="placeholder" role="status">正在读取收盘数据…</div>'
+  }
   try{
-    const response=await fetch('./data/market.json?v=4',{cache:'no-cache'})
-    if(!response.ok)throw Error()
-    const data=await response.json()
-    if(!data.items?.length || !data.date)throw Error()
+    const {data,cached}=await getMarket({
+      manual,
+      onRetry(){
+        if(!dataset)$('quote').innerHTML='<div class="placeholder" role="status">行情加载较慢，正在重试…</div>'
+      },
+      fallback:snapshot ? ()=>snapshot : undefined,
+    })
     const old=snapshot?.date
-    snapshot=data
-    if(dataset?.local && !manual)return
+    if(old && data.date<old)throw Error('快照日期回退')
+    $('marketWarning').textContent=cached?'未能获取最新行情，显示上次成功读取的 '+data.date+' 数据。':''
+    if(dataset?.local && !manual){snapshot=data;return}
     dataset=data
     switchView(view,true)
-    if(manual)toast(old===data.date?'当前最新快照为 '+data.date:'已载入 '+data.date+' 行情')
-  } catch {
-    if(!dataset){
+    snapshot=data
+    if(!cached)rememberMarket(data)
+    if(manual&&!cached)toast(old===data.date?'当前最新快照为 '+data.date:'已载入 '+data.date+' 行情')
+  } catch (error) {
+    console.error('行情载入失败',error)
+    if(dataset?.local && !manual)return
+    dataset=previous
+    if(!previous){
       $('date').textContent='读取失败'
-      $('quote').innerHTML='<div class="placeholder"><b>暂时无法载入市场快照</b><span>可以重试或导入本机日线</span><button class="outline" id="reload">重新加载</button></div>'
+      $('marketAlert').hidden=true
+      $('quote').innerHTML='<div class="placeholder"><b>暂时无法载入收盘数据</b><span>请检查网络后重试，或在系统浏览器中打开。</span><button class="outline" id="reload">重新加载</button></div>'
       $('reload').onclick=()=>loadMarket(true)
-    }else toast('更新失败，已保留原有数据')
-  } finally { $('refresh').disabled=false }
+    }else{
+      $('marketWarning').textContent='更新失败，已保留 '+previous.date+' 的数据。'
+      $('marketAlert').hidden=false
+    }
+  } finally {
+    $('refresh').disabled=false
+    $('retryMarket').disabled=false
+  }
 }
-$('refresh').onclick=()=>loadMarket(true)
+$('retryMarket').onclick=$('refresh').onclick=()=>loadMarket(true)
 loadMarket()
 account.start()

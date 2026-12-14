@@ -25,6 +25,12 @@ function snapshot(items = [remote], filters = cloudFilters) {
   return { records: new Map(items.map(row => [row.code, row])), filters, hasFilters: true }
 }
 
+test('浏览器不支持 Object.fromEntries 时仍能初始化默认和本机筛选参数', t => {
+  t.mock.method(Object, 'fromEntries', () => { throw Error('unsupported') })
+  assert.deepEqual(setup({}).p.filters, defaults)
+  assert.deepEqual(setup().p.filters, guestFilters)
+})
+
 test('读取旧版星标，去重并跳过无效代码，清空新版自选后不会复活旧数据', async () => {
   const { p, storage } = setup({ stars: ['000001', 1, null, '000001', '900001'], settings: guestFilters })
   assert.deepEqual([...p.records.values()], [

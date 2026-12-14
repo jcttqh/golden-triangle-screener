@@ -59,11 +59,12 @@ export function drawChart(el, bars, period = 60, type) {
   const digits = type === 'etf' ? 3 : 2
   const price = value => Number.isFinite(value) ? value.toFixed(digits) : '—'
   const data = prepare(bars, Math.max(1, Math.floor(+period || 60)))
+  el.textContent = ''
   if (!data.length) {
     const note = document.createElement('div')
     note.className = 'placeholder'
     note.textContent = '暂无有效日线'
-    el.replaceChildren(note)
+    el.appendChild(note)
     return () => note.remove()
   }
   const canvas = document.createElement('canvas')
@@ -76,15 +77,15 @@ export function drawChart(el, bars, period = 60, type) {
   canvas.setAttribute('aria-label', '日线 K 线图，左右方向键查看各交易日')
   canvas.setAttribute('aria-valuemin', '1')
   canvas.setAttribute('aria-valuemax', String(data.length))
-  el.replaceChildren(canvas)
+  el.appendChild(canvas)
 
   const maxIndex = data.reduce((a, d, i) => d.h >= data[a].h ? i : a, 0)
   const minIndex = data.reduce((a, d, i) => d.l <= data[a].l ? i : a, 0)
   const peak = Math.max(...data.map(d => d.v))
-  const lines = data.flatMap(d => d.ma.filter(Number.isFinite))
+  const lines = [].concat(...data.map(d => d.ma)).filter(Number.isFinite)
   const high = Math.max(data[maxIndex].h, ...lines)
   const low = Math.min(data[minIndex].l, ...lines)
-  const last = data.at(-1)
+  const last = data[data.length - 1]
   let width, height, step, right, pixel, frame, current = -1
   const left = 3
   const x = i => left + (i + 0.5) * step
@@ -146,7 +147,7 @@ export function drawChart(el, bars, period = 60, type) {
       const px = x(index)
       if (i && i < dates - 1) line(px, top, px, bottom, grid, [3, 4])
       if (focus && Math.abs(px - x(current)) < 78) continue
-      const text = data[index].day.slice(year ? 2 : 5).replaceAll('-', '/')
+      const text = data[index].day.slice(year ? 2 : 5).replace(/-/g, '/')
       const align = dates === 1 ? 'center' : i === 0 ? 'left' : i === dates - 1 ? 'right' : 'center'
       label(text, align === 'left' ? left : align === 'right' ? right : px, bottom + 14, colors.axis, align, tick)
     }
@@ -255,8 +256,8 @@ export function drawChart(el, bars, period = 60, type) {
     select(index)
   }
 
-  const observer = new ResizeObserver(resize)
-  observer.observe(canvas)
+  const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(resize) : null
+  observer?.observe(canvas)
   const listeners = [
     [window, 'resize', resize],
     [canvas, 'pointerdown', pointer], [canvas, 'pointermove', pointer],
@@ -270,7 +271,7 @@ export function drawChart(el, bars, period = 60, type) {
   resize()
   return () => {
     cancelAnimationFrame(frame)
-    observer.disconnect()
+    observer?.disconnect()
     listeners.forEach(([target, event, fn]) => target.removeEventListener(event, fn))
     canvas.remove()
   }

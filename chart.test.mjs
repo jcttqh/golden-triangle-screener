@@ -34,7 +34,7 @@ function surface(t) {
     fillText(value, ...coords) { finite(...coords); labels.push(value) },
     fillRect(...coords) { finite(...coords); rects.push(coords) },
   }
-  const container = { clientHeight: 230, replaceChildren(child) { this.child = child } }
+  const container = { clientHeight: 230, appendChild(child) { this.child = child } }
   const document = Object.assign(new EventTarget(), {
     createElement: () => Object.assign(new EventTarget(), {
       style: {}, clientWidth: 278, clientHeight: 230, getContext: () => ctx,
@@ -86,4 +86,17 @@ test('A 股依旧显示两位，短窗口的均线包含区间之前的收盘价
   assert.equal(labels[labels.indexOf('MA5') + 1], '1.20')
   assert.equal(labels[labels.indexOf('MA10') + 1], '—')
   clean()
+})
+
+test('没有 ResizeObserver 时按窗口变化重绘，清理后不再响应', t => {
+  const {container, labels} = surface(t)
+  delete globalThis.ResizeObserver
+  const clean = drawChart(container, [['2026-12-11', 4, 4, 4, 4, 1]])
+  assert.ok(labels.includes('12/11'))
+  const count = labels.length
+  window.dispatchEvent(new Event('resize'))
+  assert.equal(labels.length, count * 2)
+  clean()
+  window.dispatchEvent(new Event('resize'))
+  assert.equal(labels.length, count * 2)
 })
